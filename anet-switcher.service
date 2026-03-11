@@ -1,0 +1,26 @@
+# ANet Switcher — переключение клиента при обрыве VPN (round-robin)
+# ВАЖНО: ExecStart должен вызывать Python ИЗ VENV (venv/bin/python), не /usr/bin/python3!
+# Иначе ModuleNotFoundError: uvicorn/fastapi установлены только в venv.
+
+[Unit]
+Description=ANet Switcher (round-robin failover)
+After=network-online.target anet-client.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+
+WorkingDirectory=/opt/anet-switcher
+Environment=ANET_SWITCHER_CONFIG=/opt/anet-client/switcher.toml
+ExecStart=/opt/anet-switcher/venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8765
+
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=anet-switcher
+
+[Install]
+WantedBy=multi-user.target

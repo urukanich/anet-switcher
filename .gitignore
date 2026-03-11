@@ -1,0 +1,5 @@
+switcher.toml
+__pycache__/
+.venv/
+venv/
+*.pyc

@@ -1,0 +1,32 @@
+# ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
+#
+# Сервис переключает anet-client на следующий сервер (round-robin) при:
+# - недоступности ANet (handshake не проходит);
+# - несовпадении внешнего IP машины с IP текущего сервера (трафик не через VPN).
+
+# Путь к client.toml (здесь будет подменяться [main] address)
+client_toml_path = "/opt/anet-client/client.toml"
+
+# Имя systemd-сервиса anet-client для перезапуска
+anet_service_name = "anet-client"
+
+# Список серверов для round-robin (host:port). Порядок задаёт очерёдность переключения.
+servers = [
+    "87.121.47.88:8443",
+    "62.60.237.81:8443",
+    "77.110.116.238:8443",
+]
+
+# Интервал проверки (секунды). Минимум в коде — 15.
+check_interval_sec = 60
+
+# URL для определения текущего внешнего IP (должен возвращать только IP)
+egress_check_url = "https://api.ipify.org"
+egress_check_timeout_sec = 10
+
+# Порт SSH для проверки в GET /servers/status (только баннер SSH-)
+ssh_port = 22
+
+# API свитчера (FastAPI)
+api_host = "127.0.0.1"
+api_port = 8765
