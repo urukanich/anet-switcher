@@ -128,3 +128,72 @@ def systemd_remote_action(
     cmd = f"systemctl {action} {shlex.quote(svc)}"
     log.info("SSH %s: %s", host, cmd)
     return run_remote_command(host, port, username, key_path, cmd, timeout)
+
+
+def _ssh_client_connect(
+    host: str,
+    port: int,
+    username: str,
+    key_path: str | None,
+    timeout: float,
+) -> paramiko.SSHClient:
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.load_system_host_keys()
+    except OSError:
+        pass
+    connect_kw: dict = {
+        "hostname": host,
+        "port": port,
+        "username": username,
+        "timeout": min(30.0, float(timeout)),
+        "allow_agent": True,
+        "look_for_keys": True,
+    }
+    if key_path:
+        p = Path(key_path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"SSH-ключ не найден: {p}")
+        connect_kw["key_filename"] = str(p)
+    client.connect(**connect_kw)
+    return client
+
+
+def sftp_put_file(
+    host: str,
+    port: int,
+    username: str,
+    key_path: str | None,
+    local_path: Path,
+    remote_path: str,
+    timeout: float,
+    mode: int = 0o755,
+) -> None:
+    """Загрузка файла по SFTP. Создаёт родительские каталоги на удалённой стороне при необходимости."""
+    client = _ssh_client_connect(host, port, username, key_path, timeout)
+    try:
+        sftp = client.open_sftp()
+        try:
+            parent = str(Path(remote_path).parent)
+            if parent and parent != ".":
+                parts = parent.strip("/").split("/")
+                cur = ""
+                for part in parts:
+                    if not part:
+                        continue
+                    cur = f"{cur}/{part}" if cur else f"/{part}"
+                    try:
+                        sftp.stat(cur)
+                    except OSError:
+                        try:
+                            sftp.mkdir(cur)
+                        except OSError:
+                            pass
+            sftp.put(str(local_path), remote_path)
+            sftp.chmod(remote_path, mode)
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+    log.info("SFTP put %s -> %s:%s", local_path, host, remote_path)

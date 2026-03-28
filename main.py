@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -34,6 +35,8 @@ from remote_ssh import (
     run_remote_command,
     systemd_remote_action,
 )
+from updates import build_updates_report
+from updates_apply import run_apply
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +90,12 @@ class BatchRestartBody(BaseModel):
 class BatchExecBody(BaseModel):
     command: str | list[str]
     hosts: list[str] | None = Field(None, description="Хосты из конфига; null — все серверы")
+
+
+class UpdatesApplyBody(BaseModel):
+    target: Literal["client", "servers", "both"] = "both"
+    version: str = Field("latest", description="latest или тег релиза, например v0.5.1 / 0.5.1")
+    hosts: list[str] | None = Field(None, description="Для servers/both: подмножество хостов из servers; null — все")
 
 
 def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
@@ -221,6 +230,47 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/updates/check")
+def updates_check():
+    """
+    Сравнение тега из файла рядом с бинарником (клиент на этой машине, серверы по SSH)
+    с последним релизом на GitHub. Нет файла или пустой файл — считается, что обновление нужно.
+    """
+    return build_updates_report(load_config())
+
+
+@app.post("/updates/apply")
+def updates_apply(body: UpdatesApplyBody):
+    """
+    Скачивание релиза с GitHub, замена бинарников и файла тега. Конфиги client.toml/server.toml не меняются.
+    Требует updates_apply_enabled=true; для серверов — remote_management_enabled и SSH.
+    """
+    cfg = load_config()
+    if not cfg.get("updates_apply_enabled"):
+        return JSONResponse(
+            {"ok": False, "error": "updates_apply_enabled=false"},
+            status_code=403,
+        )
+
+    server_hosts: list[str] | None = None
+    if body.target in ("servers", "both"):
+        err = _require_remote_mgmt(cfg)
+        if err:
+            return err
+        hlist, bad = _resolve_target_hosts(cfg, body.hosts)
+        if bad:
+            return bad
+        assert hlist is not None
+        if not hlist:
+            return JSONResponse({"ok": False, "error": "список servers пуст"}, status_code=400)
+        server_hosts = hlist
+
+    ver = (body.version or "latest").strip() or "latest"
+    result = run_apply(cfg, body.target, ver, server_hosts)
+    code = 200 if result.get("ok") else 500
+    return JSONResponse(result, status_code=code)
 
 
 @app.get("/servers/status")

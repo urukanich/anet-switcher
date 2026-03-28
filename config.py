@@ -51,9 +51,27 @@ def load_config() -> dict:
         "anet_server_service_name": os.environ.get("ANET_SERVER_SERVICE", "anet-server"),
         "ssh_exec_timeout_sec": int(os.environ.get("ANET_SSH_EXEC_TIMEOUT", "120")),
         "ssh_exec_allowed_prefixes": [],  # пусто = без whitelist
+        "anet_github_repo": os.environ.get("ANET_GITHUB_REPO", "ZeroTworu/anet").strip(),
+        "github_token": os.environ.get("ANET_GITHUB_TOKEN", "").strip() or None,
+        "github_api_timeout_sec": int(os.environ.get("ANET_GITHUB_API_TIMEOUT", "30")),
+        "github_releases_cache_sec": int(os.environ.get("ANET_GITHUB_CACHE_SEC", "300")),
+        "anet_client_version_file": os.environ.get("ANET_CLIENT_VERSION_FILE", "").strip(),
+        # На удалённых серверах: каталог установки (бинарник anet-server и anet.tag после развёртывания)
+        "anet_server_install_dir": (os.environ.get("ANET_SERVER_INSTALL_DIR") or "/root/server").strip().rstrip("/"),
+        "updates_apply_enabled": os.environ.get("ANET_UPDATES_APPLY", "").lower() in ("1", "true", "yes"),
+        "anet_client_install_dir": (os.environ.get("ANET_CLIENT_INSTALL_DIR") or "/opt/anet-client").strip().rstrip("/"),
+        "anet_client_binary_name": os.environ.get("ANET_CLIENT_BINARY", "anet-client").strip(),
+        "anet_server_binary_name": os.environ.get("ANET_SERVER_BINARY", "anet-server").strip(),
+        "github_download_timeout_sec": int(os.environ.get("ANET_GITHUB_DOWNLOAD_TIMEOUT", "300")),
+        "updates_linux_arch_override": os.environ.get("ANET_UPDATES_LINUX_ARCH", "").strip(),
         "api_host": os.environ.get("ANET_SWITCHER_API_HOST", "127.0.0.1"),
         "api_port": int(os.environ.get("ANET_SWITCHER_API_PORT", "8765")),
     }
+    if "ANET_SERVER_VERSION_FILE" in os.environ:
+        raw["anet_server_version_file"] = os.environ["ANET_SERVER_VERSION_FILE"].strip()
+    else:
+        raw["anet_server_version_file"] = str(Path(raw["anet_server_install_dir"]) / "anet.tag")
+
     config_path = _default_config_path()
     if not config_path.exists():
         return raw
@@ -96,9 +114,40 @@ def load_config() -> dict:
         raw["ssh_exec_timeout_sec"] = int(data["ssh_exec_timeout_sec"])
     if "ssh_exec_allowed_prefixes" in data and data["ssh_exec_allowed_prefixes"] is not None:
         raw["ssh_exec_allowed_prefixes"] = [str(p).strip() for p in data["ssh_exec_allowed_prefixes"] if p]
+    if "anet_github_repo" in data:
+        raw["anet_github_repo"] = str(data["anet_github_repo"]).strip()
+    if "github_token" in data and str(data["github_token"]).strip():
+        raw["github_token"] = str(data["github_token"]).strip()
+    elif "github_token" in data:
+        raw["github_token"] = None
+    if "github_api_timeout_sec" in data:
+        raw["github_api_timeout_sec"] = int(data["github_api_timeout_sec"])
+    if "github_releases_cache_sec" in data:
+        raw["github_releases_cache_sec"] = int(data["github_releases_cache_sec"])
+    if "anet_client_version_file" in data:
+        raw["anet_client_version_file"] = str(data["anet_client_version_file"]).strip()
+    if "anet_server_install_dir" in data:
+        raw["anet_server_install_dir"] = str(data["anet_server_install_dir"]).strip().rstrip("/")
+    if "updates_apply_enabled" in data:
+        raw["updates_apply_enabled"] = _as_bool(data["updates_apply_enabled"])
+    if "anet_client_install_dir" in data:
+        raw["anet_client_install_dir"] = str(data["anet_client_install_dir"]).strip().rstrip("/")
+    if "anet_client_binary_name" in data:
+        raw["anet_client_binary_name"] = str(data["anet_client_binary_name"]).strip()
+    if "anet_server_binary_name" in data:
+        raw["anet_server_binary_name"] = str(data["anet_server_binary_name"]).strip()
+    if "github_download_timeout_sec" in data:
+        raw["github_download_timeout_sec"] = int(data["github_download_timeout_sec"])
+    if "updates_linux_arch_override" in data:
+        raw["updates_linux_arch_override"] = str(data["updates_linux_arch_override"]).strip()
+    if "anet_server_version_file" in data:
+        raw["anet_server_version_file"] = str(data["anet_server_version_file"]).strip()
     if "api_host" in data:
         raw["api_host"] = str(data["api_host"]).strip()
     if "api_port" in data:
         raw["api_port"] = int(data["api_port"])
+
+    if "anet_server_version_file" not in os.environ and "anet_server_version_file" not in data:
+        raw["anet_server_version_file"] = str(Path(raw["anet_server_install_dir"]) / "anet.tag")
 
     return raw

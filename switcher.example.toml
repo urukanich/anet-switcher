@@ -7,7 +7,7 @@
 # Путь к client.toml (здесь будет подменяться [main] address)
 client_toml_path = "/opt/anet-client/client.toml"
 
-# Имя systemd-сервиса anet-client для перезапуска
+# Имя systemd-юнита anet-client на ЭТОМ хосте (round-robin и POST /updates/apply: stop → замена бинарника → start)
 anet_service_name = "anet-client"
 
 # Список серверов для round-robin (host:port). Порядок задаёт очерёдность переключения.
@@ -50,6 +50,31 @@ anet_server_service_name = "anet-server"
 ssh_exec_timeout_sec = 120
 # Непустой список = разрешены только команды, начинающиеся с этих префиксов (для POST .../exec)
 # ssh_exec_allowed_prefixes = ["systemctl ", "journalctl "]
+
+# --- Проверка обновлений (GET /updates/check): файл с тегом рядом с бинарником vs GitHub Releases ---
+# Клиент и сервер — сервисы systemd (здесь anet_service_name, на нодах — anet_server_service_name).
+# POST /updates/apply: stop systemd → бинарь + anet.tag → start; client.toml / server.toml не трогать.
+# Репозиторий upstream (owner/repo). Последний релиз: api.github.com/repos/.../releases/latest
+anet_github_repo = "ZeroTworu/anet"
+# Файл на хосте свитчера: одна строка, например v0.5.1 или 0.5.1. Нет файла → клиенту нужно обновление.
+anet_client_version_file = "/opt/anet-client/anet.tag"
+# На удалённых серверах: каталог установки — сюда после распаковки кладётся исполняемый anet-server и anet.tag.
+anet_server_install_dir = "/root/server"
+# Файл тега на сервере; по умолчанию {anet_server_install_dir}/anet.tag — строку можно опустить.
+# anet_server_version_file = "/root/server/anet.tag"
+# Явная пустая строка = не проверять серверы: anet_server_version_file = ""
+# Кэш ответа GitHub (сек), таймаут HTTP. Токен опционально (лимиты API): переменная ANET_GITHUB_TOKEN или ключ github_token
+github_releases_cache_sec = 300
+github_api_timeout_sec = 30
+# github_token = "ghp_..."
+
+# --- Применение обновлений (POST /updates/apply): GitHub → бинарники + anet.tag; конфиги не трогаются ---
+updates_apply_enabled = false
+anet_client_install_dir = "/opt/anet-client"
+anet_client_binary_name = "anet-client"
+anet_server_binary_name = "anet-server"
+github_download_timeout_sec = 300
+# updates_linux_arch_override = "amd64"
 
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"

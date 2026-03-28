@@ -58,12 +58,41 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SSH_KEY_PATH` — путь к приватному ключу; пусто — agent и стандартные `~/.ssh/id_*`.
 - `ANET_SERVER_SERVICE` — имя systemd-сервиса на удалённых серверах (по умолчанию `anet-server`).
 - `ANET_SSH_EXEC_TIMEOUT` — таймаут выполнения удалённой команды (сек).
+- `ANET_GITHUB_REPO` — репозиторий для проверки релизов (`owner/repo`).
+- `ANET_CLIENT_VERSION_FILE` — путь к файлу с тегом клиента на хосте свитчера.
+- `ANET_SERVER_INSTALL_DIR` — каталог установки anet-server на удалённых серверах (по умолчанию **`/root/server`**).
+- `ANET_SERVER_VERSION_FILE` — файл тега на серверах; переменная **не задана** → **`$ANET_SERVER_INSTALL_DIR/anet.tag`** (или `/root/server/anet.tag`); **задана пустой** — отключить проверку серверов.
+- `ANET_GITHUB_TOKEN` — токен для GitHub API (опционально).
+- `ANET_GITHUB_CACHE_SEC` / `ANET_GITHUB_API_TIMEOUT` — кэш и таймаут запроса к GitHub.
+- `ANET_GITHUB_DOWNLOAD_TIMEOUT` — таймаут скачивания артефактов релиза (сек), по умолчанию 300.
+- `ANET_UPDATES_APPLY` — `1`/`true` — разрешить **POST /updates/apply** (иначе эндпоинт отвечает **403**).
+- `ANET_CLIENT_INSTALL_DIR` — каталог установки клиента на хосте свитчера (по умолчанию `/opt/anet-client`).
+- `ANET_CLIENT_BINARY` / `ANET_SERVER_BINARY` — имена исполняемых файлов в zip-архивах релиза (по умолчанию `anet-client` / `anet-server`).
+- `ANET_UPDATES_LINUX_ARCH` — принудительно `amd64` или `arm64` для выбора zip клиента (`client-linux-{arch}_…`), если автоопределение `uname -m` не подходит.
 
 Дополнительно в TOML (управление ANet-серверами по SSH):
 
 - **remote_management_enabled** — пока `false`, эндпоинты `POST /servers/...` возвращают **403**.
 - **ssh_remote_user**, **ssh_key_path**, **anet_server_service_name**, **ssh_exec_timeout_sec**.
 - **ssh_exec_allowed_prefixes** — непустой список строк: для `.../exec` разрешены только команды, равные префиксу или начинающиеся с `префикс + пробел` (например `systemctl` разрешит `systemctl restart anet-server`).
+
+**Проверка обновлений (GET /updates/check):** рядом с бинарником клиента и сервера лежит **файл с одной строкой** — тег релиза (например `v0.5.1` или `0.5.1`). Если файла нет или строка пустая, считается, что **обновление нужно**. Сравнение с последним тегом на GitHub Releases ([`releases/latest`](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) для репозитория из конфига).
+
+**Клиент** на машине со свитчером, как правило, тоже работает как **systemd**-юнит (**`anet_service_name`**, по умолчанию `anet-client`): при переустановке/обновлении бинарника и файла тега нужно остановить сервис, заменить файлы и снова запустить (`systemctl`), **не трогая** `client.toml`. Это зеркалит сценарий на удалённых серверах, где **anet-server** управляется через **`anet_server_service_name`**.
+
+На **удалённых серверах** каталог установки по умолчанию **`/root/server`**: после развёртывания архива исполняемый **`anet-server`** и файл тега (например **`anet.tag`**) должны лежать в этой директории. **Конфиги** (`server.toml` и любые другие настройки) **не изменяются** — ни при **GET /updates/check**, ни при **POST /updates/apply** (только бинарь и файл тега).
+
+- **anet_github_repo** — `owner/repo` (по умолчанию `ZeroTworu/anet`).
+- **anet_client_version_file** — абсолютный путь к файлу тега **на хосте свитчера** (рядом с бинарником клиента; перезапуск выполняет **`anet_service_name`**). Нужен и для check, и для apply по клиенту.
+- **anet_server_install_dir** — каталог установки **anet-server** на удалённых машинах (по умолчанию **`/root/server`**).
+- **anet_server_version_file** — путь к файлу тега на каждом сервере; если ключ **не задан** (и нет **`ANET_SERVER_VERSION_FILE`**), используется **`{anet_server_install_dir}/anet.tag`**. Пустая строка в TOML — не проверять серверы. Чтение по SSH (нужны `remote_management_enabled` и доступ по SSH).
+- **github_releases_cache_sec**, **github_api_timeout_sec**, **github_download_timeout_sec**, опционально **github_token** или переменная **`ANET_GITHUB_TOKEN`** (лимиты API GitHub).
+
+**Применение обновлений (POST /updates/apply)** — по умолчанию **выключено** (`updates_apply_enabled = false`). После включения свитчер для выбранной версии релиза (`latest` или явный тег) скачивает с GitHub Releases zip-архивы в ожидаемом формате имени: клиент — `client-linux-{amd64|arm64}_{версия_без_v}.zip`, сервер — `server_{версия_без_v}.zip`; из архива извлекается файл с именем **`anet_client_binary_name`** / **`anet_server_binary_name`**. **Клиент:** на машине свитчера `systemctl stop` → замена бинарника в **`anet_client_install_dir`** и перезапись **`anet_client_version_file`** → `systemctl start` (**`anet_service_name`**). **Серверы:** для каждого хоста из `servers` (или подмножества в теле запроса) по SSH — stop **`anet_server_service_name`**, загрузка бинарника в **`anet_server_install_dir`**, запись файла тега (**`anet_server_version_file`**), start. Требуется **`remote_management_enabled`** и рабочий SSH так же, как для остальных **POST /servers/...**. Если `target` = `both` и обновление **клиента** завершилось с ошибкой, обновление серверов **не выполняется**.
+
+- **updates_apply_enabled** — явное включение **POST /updates/apply** (или env **`ANET_UPDATES_APPLY`**).
+- **anet_client_install_dir**, **anet_client_binary_name**, **anet_server_binary_name** — путь и имена бинарников (см. `switcher.example.toml`).
+- **updates_linux_arch_override** — `amd64` или `arm64`, если автоопределение архивов на Linux не подходит.
 
 ### Настройка SSH на хосте свитчера и на серверах
 
@@ -139,6 +168,8 @@ sudo systemctl start anet-switcher
 
 - **GET /** — кратко о сервисе.
 - **GET /health** — для проверки живости (healthcheck).
+- **GET /updates/check** — тег из файлов **anet_client_version_file** / **anet_server_version_file** (серверы по SSH) сравнивается с последним релизом на GitHub; нет файла или пустая строка → `update_required: true` для компонента. Поле **`update_required`** в корне: `true` / `false` / `null` (если проверка не настроена или есть ошибки/GitHub недоступен).
+- **POST /updates/apply** — скачать релиз с GitHub и обновить бинарники + файлы тегов (**`client.toml` / `server.toml` не меняются**). Тело JSON: **`target`**: `client` | `servers` | `both` (по умолчанию `both`); **`version`**: `latest` или тег (`v0.5.1` / `0.5.1`); **`hosts`**: `null` или список IP/имён хостов из **`servers`** — для `servers` и `both` (фильтр целей; только разрешённые хосты из конфига). Без **`updates_apply_enabled`** — **403**. Для серверов нужны **`remote_management_enabled`** и SSH; иначе **403** / ошибка по контексту. Успех — **200** и `"ok": true` в JSON; при частичных сбоях возможен **500** с деталями по `client` / `servers`. После успешного apply кэш ответа GitHub для check сбрасывается.
 - **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py.
 - **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
@@ -173,5 +204,6 @@ sudo systemctl start anet-switcher
 ## Безопасность
 
 - Не держите API свитчера открытым в интернет: в unit по умолчанию `--host 127.0.0.1`.
+- **POST /updates/apply** опасен при утечке доступа к API: меняет бинарники и перезапускает сервисы. Держите **`updates_apply_enabled = false`**, пока явно не нужно; комбинируйте с привязкой API к localhost.
 - Конфиг и client.toml содержат чувствительные данные — права доступа только у root/нужного пользователя.
 - Для перезапуска anet-client сервис запускается от root; при необходимости можно вынести вызов `systemctl` в отдельный helper с правами (sudoers).
