@@ -2,6 +2,8 @@
 
 Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**.
 
+Текущий HTTP API и настройки из TOML описаны в этом README (раздел **API** и блок **Конфигурация**). Планы на развитие — в **[ROADMAP.md](ROADMAP.md)**.
+
 ## Целевая платформа
 
 Расчёт на **Ubuntu Server** (и близкие Debian-based системы): **anet-switcher** и **anet-client** крутятся как **systemd**-юниты, в продакшене обычно от **root** — нужен доступ к **`systemctl`**, к **`/proc/net/dev`** (статистика по интерфейсу туннеля), к каталогам **`/opt/anet-client`** и т.п. Под другие ОС проект не настраивается и не тестируется.
@@ -223,10 +225,6 @@ sudo systemctl start anet-switcher
 - **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены `address` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
 - **Скорость туннеля**: см. **GET /metrics/speed**; нужны те же **`client_stats_*`**, что для **GET /client/stats**. После **POST /switch**, автоматического round-robin и перезапуска при одном сервере накопленная база для скорости обнуляется.
 - **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
-
-## Roadmap
-
-Подробный план развития, текущие ограничения и новые возможности — в [ROADMAP.md](ROADMAP.md).
 
 ## Безопасность
 
