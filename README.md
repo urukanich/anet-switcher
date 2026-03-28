@@ -53,6 +53,54 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SWITCHER_INTERVAL` — интервал проверки (сек).
 - `ANET_EGRESS_URL` — URL для проверки egress IP.
 - `ANET_SWITCHER_API_HOST` / `ANET_SWITCHER_API_PORT` — хост/порт API (по умолчанию 127.0.0.1:8765).
+- `ANET_REMOTE_MANAGEMENT` — `1`/`true` — включить удалённое управление серверами по SSH (см. ниже).
+- `ANET_SSH_USER` — пользователь SSH на серверах (по умолчанию `root`).
+- `ANET_SSH_KEY_PATH` — путь к приватному ключу; пусто — agent и стандартные `~/.ssh/id_*`.
+- `ANET_SERVER_SERVICE` — имя systemd-сервиса на удалённых серверах (по умолчанию `anet-server`).
+- `ANET_SSH_EXEC_TIMEOUT` — таймаут выполнения удалённой команды (сек).
+
+Дополнительно в TOML (управление ANet-серверами по SSH):
+
+- **remote_management_enabled** — пока `false`, эндпоинты `POST /servers/...` возвращают **403**.
+- **ssh_remote_user**, **ssh_key_path**, **anet_server_service_name**, **ssh_exec_timeout_sec**.
+- **ssh_exec_allowed_prefixes** — непустой список строк: для `.../exec` разрешены только команды, равные префиксу или начинающиеся с `префикс + пробел` (например `systemctl` разрешит `systemctl restart anet-server`).
+
+### Настройка SSH на хосте свитчера и на серверах
+
+Свитчер подключается к хостам из `servers` (только **IP или имя** из `host:port`) по SSH как пользователь **ssh_remote_user** (часто `root`). Пароль в конфиге не задаётся: используются **ключ** (явный путь или стандартные `~/.ssh/id_*`) и при необходимости **ssh-agent**.
+
+**1. Ключ на машине, где крутится anet-switcher** (тот же пользователь, что в unit, обычно `root`; домашний каталог `/root`):
+
+```bash
+sudo mkdir -p /root/.ssh
+sudo chmod 700 /root/.ssh
+sudo ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
+sudo chmod 600 /root/.ssh/anet_switcher_ed25519
+```
+
+Имя файла может быть любым; в `switcher.toml` укажите его в **ssh_key_path** (например `/root/.ssh/anet_switcher_ed25519`).
+
+**Альтернатива:** не задавать **ssh_key_path** — тогда Paramiko попробует ключи из **ssh-agent** и типичные файлы в `/root/.ssh` (`id_ed25519`, `id_rsa`, …). Для systemd без агента надёжнее задать **ssh_key_path** явно.
+
+**2. Установка ключа на каждый ANet-сервер** — с хоста свитчера, пока есть разовый вход по паролю (или уже настроенный ключ) под пользователем **ssh_remote_user**:
+
+```bash
+ssh-copy-id -i /root/.ssh/anet_switcher_ed25519.pub -p 22 root@IP_СЕРВЕРА
+```
+
+Замените `root` на **ssh_remote_user**, если он другой. Повторите для каждого IP из `servers` (порт `-p` = **ssh_port**). Утилита при необходимости создаст `~/.ssh` на сервере и допишет ключ в `authorized_keys`.
+
+**3. Проверка входа без пароля** (на хосте свитчера):
+
+```bash
+ssh -i /root/.ssh/anet_switcher_ed25519 -o BatchMode=yes -p 22 root@IP_СЕРВЕРА "echo ok"
+```
+
+Подставьте **ssh_remote_user** и **ssh_port** как в конфиге. `BatchMode=yes` отключает запрос пароля: если команда прошла, свитчер сможет подключаться тем же способом.
+
+**4. Известные хосты (known_hosts):** при первом подключении код использует политику Paramiko **AutoAddPolicy** (ключ хоста может быть добавлен автоматически). Для строгой проверки заранее выполните с хоста свитчера обычный `ssh …` к каждому серверу и примите fingerprint, либо заполните `/root/.ssh/known_hosts` вручную.
+
+**5. Включение API:** в `switcher.toml` установите **remote_management_enabled = true** и перезапустите `anet-switcher`.
 
 ## Запуск под systemd
 
@@ -93,8 +141,14 @@ sudo systemctl start anet-switcher
 - **GET /health** — для проверки живости (healthcheck).
 - **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py.
+- **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
+- **POST /servers/exec** — одна команда на нескольких хостах: тело `{"command": "..." | ["argv", ...], "hosts": null | ["ip", ...]}`. Логируется. Учитывается **ssh_exec_allowed_prefixes**, если задан.
+- **POST /servers/{host}/stop** | **/start** | **/restart** — `systemctl stop|start|restart` на указанном хосте (хост должен входить в `servers` как `host:port`).
+- **POST /servers/{host}/exec** — выполнить команду на одном сервере: тело `{"command": "строка" | ["argv0", ...]}`, stdout/stderr и `exit_code` в ответе.
 - **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client.
 - **GET /docs** — Swagger UI.
+
+Удалённое управление требует **remote_management_enabled = true** в конфиге (или `ANET_REMOTE_MANAGEMENT=1`), SSH-доступ с машины свитчера до хостов из `servers`, ключ или agent. Для неизвестных хостов используется политика Paramiko **AutoAddPolicy** (ключи лучше заранее добавить в `known_hosts`).
 
 По умолчанию API слушает `127.0.0.1:8765` (только localhost).
 

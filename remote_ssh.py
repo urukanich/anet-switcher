@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+"""Удалённое выполнение команд по SSH (управление ANet-серверами)."""
+from __future__ import annotations
+
+import logging
+import shlex
+from pathlib import Path
+
+import paramiko
+
+from checker import parse_address
+
+log = logging.getLogger("anet-switcher.remote")
+
+
+def hosts_from_servers(servers: list[str]) -> set[str]:
+    """Множество host из записей `host:port` в конфиге."""
+    out: set[str] = set()
+    for s in servers or []:
+        s = (s or "").strip()
+        if not s:
+            continue
+        host, _ = parse_address(s)
+        if host:
+            out.add(host)
+    return out
+
+
+def host_allowed(host: str, servers: list[str]) -> bool:
+    h = (host or "").strip()
+    return bool(h) and h in hosts_from_servers(servers)
+
+
+def command_to_shell_string(command: str | list[str]) -> str:
+    """Строка для удалённого shell: список — через shlex.join, строка — как есть."""
+    if isinstance(command, list):
+        if not command:
+            return ""
+        return shlex.join([str(x) for x in command])
+    return str(command).strip()
+
+
+def exec_allowed(command: str | list[str], prefixes: list[str]) -> bool:
+    """Если prefixes пуст — разрешено всё; иначе команда точно равна префиксу или начинается с «префикс + пробел»."""
+    if not prefixes:
+        return True
+    sig = command_to_shell_string(command).strip()
+    if not sig:
+        return False
+    for p in prefixes:
+        p = (p or "").strip()
+        if not p:
+            continue
+        if sig == p or sig.startswith(p + " ") or sig.startswith(p + "\t"):
+            return True
+    return False
+
+
+def run_remote_command(
+    host: str,
+    port: int,
+    username: str,
+    key_path: str | None,
+    command: str | list[str],
+    timeout: float,
+) -> tuple[int, str, str]:
+    """
+    Выполняет команду по SSH. Возвращает (exit_code, stdout, stderr).
+    Бросает исключение при ошибке подключения или таймауте.
+    """
+    cmd = command_to_shell_string(command)
+    if not cmd:
+        raise ValueError("пустая команда")
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.load_system_host_keys()
+    except OSError:
+        pass
+
+    connect_kw: dict = {
+        "hostname": host,
+        "port": port,
+        "username": username,
+        "timeout": min(30.0, float(timeout)),
+        "allow_agent": True,
+        "look_for_keys": True,
+    }
+    if key_path:
+        p = Path(key_path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"SSH-ключ не найден: {p}")
+        connect_kw["key_filename"] = str(p)
+
+    client.connect(**connect_kw)
+    try:
+        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        stdin.close()
+        out_b = stdout.read()
+        err_b = stderr.read()
+        exit_code = stdout.channel.recv_exit_status()
+        return (
+            int(exit_code),
+            out_b.decode("utf-8", errors="replace"),
+            err_b.decode("utf-8", errors="replace"),
+        )
+    finally:
+        client.close()
+
+
+def systemd_remote_action(
+    host: str,
+    port: int,
+    username: str,
+    key_path: str | None,
+    service_name: str,
+    action: str,
+    timeout: float,
+) -> tuple[int, str, str]:
+    """action: start | stop | restart"""
+    action = (action or "").strip().lower()
+    if action not in ("start", "stop", "restart"):
+        raise ValueError("action должен быть start, stop или restart")
+    svc = (service_name or "").strip()
+    if not svc:
+        raise ValueError("пустое имя сервиса")
+    cmd = f"systemctl {action} {shlex.quote(svc)}"
+    log.info("SSH %s: %s", host, cmd)
+    return run_remote_command(host, port, username, key_path, cmd, timeout)

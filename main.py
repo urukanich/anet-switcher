@@ -11,8 +11,9 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Body, FastAPI
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from config import load_config
 from checker import (
@@ -24,6 +25,14 @@ from checker import (
     set_client_toml_address,
     restart_anet_client,
     parse_address,
+)
+from remote_ssh import (
+    command_to_shell_string,
+    exec_allowed,
+    host_allowed,
+    hosts_from_servers,
+    run_remote_command,
+    systemd_remote_action,
 )
 
 logging.basicConfig(
@@ -65,6 +74,46 @@ _state = {
     "switches_count": 0,
 }
 _state_lock = threading.Lock()
+
+
+class ExecBody(BaseModel):
+    command: str | list[str] = Field(..., description="Строка для shell или argv-массив")
+
+
+class BatchRestartBody(BaseModel):
+    hosts: list[str] | None = Field(None, description="Хосты из конфига; null — все серверы")
+
+
+class BatchExecBody(BaseModel):
+    command: str | list[str]
+    hosts: list[str] | None = Field(None, description="Хосты из конфига; null — все серверы")
+
+
+def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
+    if not cfg.get("remote_management_enabled"):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "remote_management_enabled=false: удалённое управление по SSH отключено",
+            },
+            status_code=403,
+        )
+    return None
+
+
+def _resolve_target_hosts(cfg: dict, requested: list[str] | None) -> tuple[list[str] | None, JSONResponse | None]:
+    allowed = hosts_from_servers(list(cfg.get("servers") or []))
+    if not allowed:
+        return None, JSONResponse({"ok": False, "error": "список servers пуст"}, status_code=400)
+    if requested is None:
+        return sorted(allowed), None
+    req = [h.strip() for h in requested if h and str(h).strip()]
+    if not req:
+        return None, JSONResponse({"ok": False, "error": "список hosts пуст"}, status_code=400)
+    bad = [h for h in req if h not in allowed]
+    if bad:
+        return None, JSONResponse({"ok": False, "error": f"хост не из конфига servers: {bad}"}, status_code=400)
+    return req, None
 
 
 def _next_server_round_robin(servers: list[str], current: str | None) -> str | None:
@@ -210,6 +259,162 @@ def servers_status():
         })
 
     return {"servers": result}
+
+
+@app.post("/servers/restart")
+def servers_batch_restart(body: BatchRestartBody = Body(default_factory=BatchRestartBody)):
+    """Перезапуск anet-server по SSH на всех или выбранных хостах из конфига."""
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    hosts, bad = _resolve_target_hosts(cfg, body.hosts)
+    if bad:
+        return bad
+    assert hosts is not None
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    svc = cfg.get("anet_server_service_name") or "anet-server"
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    results = []
+    for h in hosts:
+        try:
+            code, out, err_txt = systemd_remote_action(h, ssh_port, user, key_path, svc, "restart", timeout)
+            results.append({"host": h, "ok": code == 0, "exit_code": code, "stdout": out, "stderr": err_txt})
+        except Exception as e:
+            log.warning("SSH restart %s: %s", h, e)
+            results.append({"host": h, "ok": False, "exit_code": -1, "stdout": "", "stderr": str(e)})
+    return {"ok": all(r["ok"] for r in results), "results": results}
+
+
+@app.post("/servers/exec")
+def servers_batch_exec(body: BatchExecBody):
+    """Выполнить одну команду по SSH на нескольких хостах из конфига."""
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    prefixes = list(cfg.get("ssh_exec_allowed_prefixes") or [])
+    if not exec_allowed(body.command, prefixes):
+        return JSONResponse(
+            {"ok": False, "error": "команда не проходит ssh_exec_allowed_prefixes"},
+            status_code=400,
+        )
+    hosts, bad = _resolve_target_hosts(cfg, body.hosts)
+    if bad:
+        return bad
+    assert hosts is not None
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    cmd_str = command_to_shell_string(body.command)
+    results = []
+    for h in hosts:
+        try:
+            log.warning("SSH exec %s: %s", h, cmd_str[:500])
+            code, out, err_txt = run_remote_command(h, ssh_port, user, key_path, body.command, timeout)
+            results.append({"host": h, "ok": code == 0, "exit_code": code, "stdout": out, "stderr": err_txt})
+        except Exception as e:
+            log.warning("SSH exec %s failed: %s", h, e)
+            results.append({"host": h, "ok": False, "exit_code": -1, "stdout": "", "stderr": str(e)})
+    return {"ok": all(r["ok"] for r in results), "results": results}
+
+
+@app.post("/servers/{host}/stop")
+def server_remote_stop(host: str):
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    servers = list(cfg.get("servers") or [])
+    if not host_allowed(host, servers):
+        return JSONResponse({"ok": False, "error": "host не из конфига servers"}, status_code=400)
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    svc = cfg.get("anet_server_service_name") or "anet-server"
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    try:
+        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "stop", timeout)
+        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+    except Exception as e:
+        log.warning("SSH stop %s: %s", host, e)
+        return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
+
+
+@app.post("/servers/{host}/start")
+def server_remote_start(host: str):
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    servers = list(cfg.get("servers") or [])
+    if not host_allowed(host, servers):
+        return JSONResponse({"ok": False, "error": "host не из конфига servers"}, status_code=400)
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    svc = cfg.get("anet_server_service_name") or "anet-server"
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    try:
+        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "start", timeout)
+        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+    except Exception as e:
+        log.warning("SSH start %s: %s", host, e)
+        return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
+
+
+@app.post("/servers/{host}/restart")
+def server_remote_restart(host: str):
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    servers = list(cfg.get("servers") or [])
+    if not host_allowed(host, servers):
+        return JSONResponse({"ok": False, "error": "host не из конфига servers"}, status_code=400)
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    svc = cfg.get("anet_server_service_name") or "anet-server"
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    try:
+        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", timeout)
+        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+    except Exception as e:
+        log.warning("SSH restart %s: %s", host, e)
+        return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
+
+
+@app.post("/servers/{host}/exec")
+def server_remote_exec(host: str, body: ExecBody):
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    servers = list(cfg.get("servers") or [])
+    if not host_allowed(host, servers):
+        return JSONResponse({"ok": False, "error": "host не из конфига servers"}, status_code=400)
+    prefixes = list(cfg.get("ssh_exec_allowed_prefixes") or [])
+    if not exec_allowed(body.command, prefixes):
+        return JSONResponse(
+            {"ok": False, "error": "команда не проходит ssh_exec_allowed_prefixes"},
+            status_code=400,
+        )
+    ssh_port = int(cfg.get("ssh_port", 22))
+    user = cfg.get("ssh_remote_user") or "root"
+    key_path = cfg.get("ssh_key_path")
+    timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
+    cmd_str = command_to_shell_string(body.command)
+    try:
+        log.warning("SSH exec %s: %s", host, cmd_str[:500])
+        code, out, err_txt = run_remote_command(host, ssh_port, user, key_path, body.command, timeout)
+        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+    except Exception as e:
+        log.warning("SSH exec %s failed: %s", host, e)
+        return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
 
 
 @app.get("/status")

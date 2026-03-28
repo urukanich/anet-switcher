@@ -27,6 +27,30 @@ egress_check_timeout_sec = 10
 # Порт SSH для проверки в GET /servers/status (только баннер SSH-)
 ssh_port = 22
 
+# --- Удалённое управление ANet-серверами по SSH (POST /servers/... stop|start|restart|exec) ---
+# Полная инструкция по ключам и authorized_keys — в README, раздел «Настройка SSH».
+#
+# 1) На хосте свитчера (под тем же пользователем, что запускает сервис, часто root):
+#    ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
+#    chmod 600 /root/.ssh/anet_switcher_ed25519
+# 2) С хоста свитчера на каждый сервер (разовый пароль или уже есть SSH):
+#    ssh-copy-id -i /root/.ssh/anet_switcher_ed25519.pub -p 22 USER@IP_СЕРВЕРА
+#    USER = ssh_remote_user, -p = ssh_port из этого конфига
+# 3) Проверка с хоста свитчера:
+#    ssh -i /root/.ssh/anet_switcher_ed25519 -o BatchMode=yes -p 22 USER@IP "echo ok"
+# 4) Включить remote_management_enabled = true и указать ssh_key_path (или оставить пустым —
+#    тогда Paramiko попробует agent и ~/.ssh/id_ed25519, id_rsa, …).
+#
+# Пока false — эндпоинты POST /servers/... возвращают 403.
+remote_management_enabled = false
+ssh_remote_user = "root"
+# Явный ключ (рекомендуется для systemd). Пустая строка / закомментировано — см. п. 4 выше.
+# ssh_key_path = "/root/.ssh/anet_switcher_ed25519"
+anet_server_service_name = "anet-server"
+ssh_exec_timeout_sec = 120
+# Непустой список = разрешены только команды, начинающиеся с этих префиксов (для POST .../exec)
+# ssh_exec_allowed_prefixes = ["systemctl ", "journalctl "]
+
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"
 api_port = 8765
