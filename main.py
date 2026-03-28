@@ -105,6 +105,16 @@ app = FastAPI(
     title="ANet Switcher",
     description="Переключение ANet-клиента на следующий сервер при обрыве VPN (round-robin)",
     lifespan=lifespan,
+    openapi_tags=[
+        {"name": "general", "description": "Информация о сервисе и healthcheck"},
+        {"name": "statistics", "description": "Статистика трафика клиента и скорость по туннелю"},
+        {"name": "updates", "description": "Сравнение тегов с GitHub и применение релизов"},
+        {
+            "name": "servers",
+            "description": "Проверка и управление удалёнными ANet-серверами по SSH (нужен remote_management_enabled)",
+        },
+        {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
+    ],
 )
 
 # Состояние (заполняется фоновым потоком)
@@ -296,18 +306,18 @@ def _run_check_loop():
         time.sleep(interval)
 
 
-@app.get("/")
+@app.get("/", tags=["general"])
 def root():
     return {"service": "anet-switcher", "docs": "/docs"}
 
 
-@app.get("/health")
+@app.get("/health", tags=["general"])
 def health():
     return {"status": "ok"}
 
 
-@app.get("/client/stats")
-@app.get("/stats")
+@app.get("/client/stats", tags=["statistics"])
+@app.get("/stats", tags=["statistics"])
 def client_stats():
     """
     Статистика трафика клиента: JSON-файл (если задан client_stats_file) и/или
@@ -316,7 +326,7 @@ def client_stats():
     return build_client_stats_report(load_config())
 
 
-@app.get("/metrics/speed")
+@app.get("/metrics/speed", tags=["statistics"])
 def metrics_speed():
     """
     Скорость по туннелю: производная rx/tx от тех же источников, что GET /client/stats.
@@ -325,7 +335,7 @@ def metrics_speed():
     return build_speed_report(load_config())
 
 
-@app.get("/updates/check")
+@app.get("/updates/check", tags=["updates"])
 def updates_check():
     """
     Сравнение тега из файла рядом с бинарником (клиент на этой машине, серверы по SSH)
@@ -334,7 +344,7 @@ def updates_check():
     return build_updates_report(load_config())
 
 
-@app.post("/updates/apply")
+@app.post("/updates/apply", tags=["updates"])
 def updates_apply(body: UpdatesApplyBody):
     """
     Скачивание релиза с GitHub, замена бинарников и файла тега. Конфиги client.toml/server.toml не меняются.
@@ -398,7 +408,11 @@ def updates_apply(body: UpdatesApplyBody):
         release_apply_slot()
 
 
-@app.get("/updates/apply/status")
+@app.get(
+    "/updates/apply/status",
+    tags=["updates"],
+    summary="Статус фонового apply",
+)
 def updates_apply_status():
     """
     Снимок прогресса фонового POST /updates/apply с background=true.
@@ -407,7 +421,7 @@ def updates_apply_status():
     return get_apply_status()
 
 
-@app.get("/servers/status")
+@app.get("/servers/status", tags=["servers"])
 def servers_status():
     """
     Статус всех серверов из конфига: ANet (handshake) и SSH (баннер).
@@ -445,7 +459,7 @@ def servers_status():
     return {"servers": result}
 
 
-@app.post("/servers/restart")
+@app.post("/servers/restart", tags=["servers"])
 def servers_batch_restart(body: BatchRestartBody = Body(default_factory=BatchRestartBody)):
     """Перезапуск anet-server по SSH на всех или выбранных хостах из конфига."""
     cfg = load_config()
@@ -472,7 +486,7 @@ def servers_batch_restart(body: BatchRestartBody = Body(default_factory=BatchRes
     return {"ok": all(r["ok"] for r in results), "results": results}
 
 
-@app.post("/servers/exec")
+@app.post("/servers/exec", tags=["servers"])
 def servers_batch_exec(body: BatchExecBody):
     """Выполнить одну команду по SSH на нескольких хостах из конфига."""
     cfg = load_config()
@@ -506,7 +520,7 @@ def servers_batch_exec(body: BatchExecBody):
     return {"ok": all(r["ok"] for r in results), "results": results}
 
 
-@app.post("/servers/{host}/stop")
+@app.post("/servers/{host}/stop", tags=["servers"])
 def server_remote_stop(host: str):
     cfg = load_config()
     err = _require_remote_mgmt(cfg)
@@ -528,7 +542,7 @@ def server_remote_stop(host: str):
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
 
 
-@app.post("/servers/{host}/start")
+@app.post("/servers/{host}/start", tags=["servers"])
 def server_remote_start(host: str):
     cfg = load_config()
     err = _require_remote_mgmt(cfg)
@@ -550,7 +564,7 @@ def server_remote_start(host: str):
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
 
 
-@app.post("/servers/{host}/restart")
+@app.post("/servers/{host}/restart", tags=["servers"])
 def server_remote_restart(host: str):
     cfg = load_config()
     err = _require_remote_mgmt(cfg)
@@ -572,7 +586,7 @@ def server_remote_restart(host: str):
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
 
 
-@app.post("/servers/{host}/exec")
+@app.post("/servers/{host}/exec", tags=["servers"])
 def server_remote_exec(host: str, body: ExecBody):
     cfg = load_config()
     err = _require_remote_mgmt(cfg)
@@ -601,7 +615,7 @@ def server_remote_exec(host: str, body: ExecBody):
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
 
 
-@app.get("/status")
+@app.get("/status", tags=["switcher"])
 def status():
     cfg = load_config()
     servers = list(cfg.get("servers") or [])
@@ -613,7 +627,7 @@ def status():
     return JSONResponse(s)
 
 
-@app.post("/switch")
+@app.post("/switch", tags=["switcher"])
 def switch_next():
     """Принудительно переключить на следующий сервер по round-robin и перезапустить anet-client."""
     cfg = load_config()
