@@ -2,6 +2,10 @@
 
 Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**.
 
+## Целевая платформа
+
+Расчёт на **Ubuntu Server** (и близкие Debian-based системы): **anet-switcher** и **anet-client** крутятся как **systemd**-юниты, в продакшене обычно от **root** — нужен доступ к **`systemctl`**, к **`/proc/net/dev`** (статистика по интерфейсу туннеля), к каталогам **`/opt/anet-client`** и т.п. Под другие ОС проект не настраивается и не тестируется.
+
 ## Основания для переподключения
 
 1. **Недоступность VPN** — handshake ANet (Phase I → Phase II) до текущего сервера не проходит.
@@ -11,22 +15,23 @@
 
 ## Требования
 
+- **Ubuntu Server** (или совместимый дистрибутив с systemd и типичным деревом `/opt`).
 - Python 3.10+
 - Запущенный и настроенный **anet-client** (systemd unit `anet-client.service`)
 - Один общий **client.toml** с ключами; все серверы в списке должны быть доступны с теми же ключами (один `server_pub_key` на пул серверов или одинаковые ключи на всех)
 
 ## Установка
 
-На современных Debian/Ubuntu (PEP 668) пакеты нельзя ставить в системный Python через `pip install` — используйте **виртуальное окружение**:
+На Ubuntu/Debian из‑за PEP 668 пакеты не ставятся в системный Python через `pip install` в обход venv — используйте **виртуальное окружение**. В продакшене удобно держать проект в **`/opt/anet-switcher`** и запускать через **`anet-switcher.service`** (см. раздел про systemd).
 
 ```bash
-cd ~/anet-switcher   # или /opt/anet-switcher
+cd /opt/anet-switcher   # или другой каталог на сервере
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Без `sudo`: установка идёт в каталог `venv/` внутри проекта.
+Установка зависимостей идёт в каталог `venv/` внутри проекта (права на запись в этот каталог — у того пользователя, от кого вы запускаете `pip`; unit в репозитории рассчитан на **root**).
 
 ## Конфигурация
 
@@ -55,6 +60,11 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SWITCHER_API_HOST` / `ANET_SWITCHER_API_PORT` — хост/порт API (по умолчанию 127.0.0.1:8765).
 - `ANET_STATE_FILE` — путь к JSON со счётчиком переключений и `last_switch_at`; **пустая строка** отключает персистентность (переопределяет TOML).
 - `ANET_STATE_HISTORY_MAX` — сколько последних переключений держать в истории в файле и в **GET /status** (`0` = только счётчик и время).
+- `ANET_CLIENT_STATS_FILE` — путь к JSON со статистикой клиента для **GET /client/stats**.
+- `ANET_CLIENT_STATS_IFACE` — имя сетевого интерфейса на сервере (Ubuntu: счётчики из `/proc/net/dev`).
+- `ANET_SPEED_MIN_INTERVAL` — минимальный интервал (сек) между замерами для **GET /metrics/speed** (по умолчанию 8).
+- `ANET_SPEED_SERVER_RTT` — `1`/`true`: к ответу **GET /metrics/speed** добавить TCP connect до каждого `servers`.
+- `ANET_SPEED_TCP_TIMEOUT` — таймаут TCP connect (сек) для этого замера.
 - `ANET_REMOTE_MANAGEMENT` — `1`/`true` — включить удалённое управление серверами по SSH (см. ниже).
 - `ANET_SSH_USER` — пользователь SSH на серверах (по умолчанию `root`).
 - `ANET_SSH_KEY_PATH` — путь к приватному ключу; пусто — agent и стандартные `~/.ssh/id_*`.
@@ -94,9 +104,14 @@ sudo nano /opt/anet-client/switcher.toml
 
 - **updates_apply_enabled** — явное включение **POST /updates/apply** (или env **`ANET_UPDATES_APPLY`**).
 - **anet_client_install_dir**, **anet_client_binary_name**, **anet_server_binary_name** — путь и имена бинарников (см. `switcher.example.toml`).
-- **updates_linux_arch_override** — `amd64` или `arm64`, если автоопределение архивов на Linux не подходит.
+- **updates_linux_arch_override** — `amd64` или `arm64`, если автоопределение архитектуры на сервере Ubuntu не подходит.
 - **state_persistence_path** — JSON для **`switches_count`** / **`last_switch_at`** (и опционально истории); пустая строка отключает; если ключ не задан в TOML — путь по умолчанию рядом с `switcher.toml`.
 - **state_switch_history_max** — число последних переключений в **`switch_history`**; **`0`** — не хранить историю, только счётчик и время.
+- **client_stats_file** — путь к JSON (опционально): поля **`rx_bytes`** / **`tx_bytes`** или алиасы **`bytes_in`** / **`bytes_out`**; при желании **`connections`**, **`uptime_seconds`**.
+- **client_stats_network_iface** — имя интерфейса на Ubuntu: накопительные **`rx_*`** / **`tx_*`** из **`/proc/net/dev`**.
+- **client_stats_speed_min_interval_sec** — для **GET /metrics/speed**: не считать скорость, пока с прошлой выборки прошло меньше этого числа секунд (кламп 2–120).
+- **speed_include_server_tcp_rtt** — добавлять в **GET /metrics/speed** поле **`servers_tcp_ms`** (время TCP connect до `host:port` из **`servers`**).
+- **speed_tcp_connect_timeout_sec** — таймаут connect для этого списка.
 
 ### Настройка SSH на хосте свитчера и на серверах
 
@@ -174,6 +189,8 @@ sudo systemctl start anet-switcher
 - **GET /health** — для проверки живости (healthcheck).
 - **GET /updates/check** — тег из файлов **anet_client_version_file** / **anet_server_version_file** (серверы по SSH) сравнивается с последним релизом на GitHub; нет файла или пустая строка → `update_required: true` для компонента. Поле **`update_required`** в корне: `true` / `false` / `null` (если проверка не настроена или есть ошибки/GitHub недоступен).
 - **POST /updates/apply** — скачать релиз с GitHub и обновить бинарники + файлы тегов (**`client.toml` / `server.toml` не меняются**). Тело JSON: **`target`**: `client` | `servers` | `both` (по умолчанию `both`); **`version`**: `latest` или тег (`v0.5.1` / `0.5.1`); **`hosts`**: `null` или список IP/имён хостов из **`servers`** — для `servers` и `both` (фильтр целей; только разрешённые хосты из конфига). Без **`updates_apply_enabled`** — **403**. Для серверов нужны **`remote_management_enabled`** и SSH; иначе **403** / ошибка по контексту. Успех — **200** и `"ok": true` в JSON; при частичных сбоях возможен **500** с деталями по `client` / `servers`. После успешного apply кэш ответа GitHub для check сбрасывается.
+- **GET /client/stats** и **GET /stats** (одинаковый ответ) — статистика трафика клиента на Ubuntu, если задан **`client_stats_file`** и/или **`client_stats_network_iface`** (счётчики из **`/proc/net/dev`**). JSON: **`ok`**, **`collected_at`**, **`sources`** (`file`, `network_iface`), при ошибках частичного источника — массив **`errors`**. Без настроенных источников **`ok`: false** и подсказка в **`errors`**.
+- **GET /metrics/speed** — скорость по туннелю: производная **`rx_*`** / **`tx_*`** в байт/с и Мбит/с по тем же источникам, что и **GET /client/stats**; между запросами хранится предыдущий снимок (минимальный интервал — **`client_stats_speed_min_interval_sec`**). Поля **`ready`**, **`rx_mbps`**, **`tx_mbps`**, **`interval_sec`** и т.д. по каждому источнику. После переключения сервера или перезапуска клиента базовая линия сбрасывается. Опционально **`servers_tcp_ms`** — время установки TCP до каждого адреса из **`servers`** (**`speed_include_server_tcp_rtt`**).
 - **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`, **`switch_history`** (заполняется, если **`state_switch_history_max`** больше нуля), а также из текущего конфига **`single_server`** и **`can_switch`**. При заданном пути персистентности (по умолчанию — JSON рядом с каталогом `switcher.toml`, см. **`state_persistence_path`**) счётчик и время последнего переключения восстанавливаются после рестарта процесса.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py.
 - **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
@@ -201,6 +218,7 @@ sudo systemctl start anet-switcher
 ## Особенности реализации
 
 - **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены `address` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
+- **Скорость туннеля**: см. **GET /metrics/speed**; нужны те же **`client_stats_*`**, что для **GET /client/stats**. После **POST /switch**, автоматического round-robin и перезапуска при одном сервере накопленная база для скорости обнуляется.
 - **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
 
 ## Roadmap

@@ -1,4 +1,5 @@
 # ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
+# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. README и anet-switcher.service).
 #
 # Сервис переключает anet-client на следующий сервер (round-robin) при:
 # - недоступности ANet (handshake не проходит);
@@ -23,6 +24,17 @@ check_interval_sec = 60
 # URL для определения текущего внешнего IP (должен возвращать только IP)
 egress_check_url = "https://api.ipify.org"
 egress_check_timeout_sec = 10
+
+# --- GET /client/stats и GET /stats: трафик клиента (опционально) ---
+# Нужен хотя бы один источник: JSON-файл (если anet-client или скрипт пишет метрики) и/или
+# имя интерфейса (Ubuntu, /proc/net/dev) — байты/пакеты tun и т.д.
+# client_stats_file = "/var/run/anet-client-stats.json"
+# client_stats_network_iface = "tun0"
+# GET /metrics/speed: минимальный интервал между замерами (с), граница 2–120
+# client_stats_speed_min_interval_sec = 8
+# Опционально время TCP connect до каждого host:port из servers (не ICMP RTT)
+# speed_include_server_tcp_rtt = false
+# speed_tcp_connect_timeout_sec = 2.0
 
 # Порт SSH для проверки в GET /servers/status (только баннер SSH-)
 ssh_port = 22

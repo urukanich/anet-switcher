@@ -16,7 +16,9 @@ from fastapi import Body, FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from client_stats import build_client_stats_report
 from config import load_config
+from speed_metrics import build_speed_report, reset_speed_baseline
 from checker import (
     check_anet_reachable,
     check_ssh_banner,
@@ -76,6 +78,7 @@ def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
         ls = _state["last_switch_at"]
         hist_out = list(_state.get("switch_history") or [])
     save_persistent_state(cfg, sc, ls, hist_out)
+    reset_speed_baseline()
 
 
 @asynccontextmanager
@@ -246,6 +249,7 @@ def _run_check_loop():
                             else:
                                 _state["last_error"] = f"restart (один сервер): {msg}"
                         if ok:
+                            reset_speed_baseline()
                             log.info("anet-client перезапущен (один сервер в конфиге)")
                         else:
                             log.error("Не удалось перезапустить %s: %s", service_name, msg)
@@ -290,6 +294,25 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/client/stats")
+@app.get("/stats")
+def client_stats():
+    """
+    Статистика трафика клиента: JSON-файл (если задан client_stats_file) и/или
+    счётчики интерфейса (Ubuntu: client_stats_network_iface → /proc/net/dev).
+    """
+    return build_client_stats_report(load_config())
+
+
+@app.get("/metrics/speed")
+def metrics_speed():
+    """
+    Скорость по туннелю: производная rx/tx от тех же источников, что GET /client/stats.
+    Опционально TCP-connect до host:port из servers (speed_include_server_tcp_rtt).
+    """
+    return build_speed_report(load_config())
 
 
 @app.get("/updates/check")

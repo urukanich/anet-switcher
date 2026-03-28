@@ -68,6 +68,12 @@ def load_config() -> dict:
         "api_port": int(os.environ.get("ANET_SWITCHER_API_PORT", "8765")),
         "state_persistence_path": "",
         "state_switch_history_max": 0,
+        "client_stats_file": os.environ.get("ANET_CLIENT_STATS_FILE", "").strip(),
+        "client_stats_network_iface": os.environ.get("ANET_CLIENT_STATS_IFACE", "").strip(),
+        "client_stats_speed_min_interval_sec": int(os.environ.get("ANET_SPEED_MIN_INTERVAL", "8")),
+        "speed_include_server_tcp_rtt": os.environ.get("ANET_SPEED_SERVER_RTT", "").lower()
+        in ("1", "true", "yes"),
+        "speed_tcp_connect_timeout_sec": float(os.environ.get("ANET_SPEED_TCP_TIMEOUT", "2")),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -163,5 +169,15 @@ def load_config() -> dict:
             raw["state_persistence_path"] = str(config_path.parent / "anet-switcher-state.json")
     if "ANET_STATE_HISTORY_MAX" not in os.environ and "state_switch_history_max" in data:
         raw["state_switch_history_max"] = int(data["state_switch_history_max"])
+    if "client_stats_file" in data:
+        raw["client_stats_file"] = str(data["client_stats_file"]).strip()
+    if "client_stats_network_iface" in data:
+        raw["client_stats_network_iface"] = str(data["client_stats_network_iface"]).strip()
+    if "client_stats_speed_min_interval_sec" in data:
+        raw["client_stats_speed_min_interval_sec"] = int(data["client_stats_speed_min_interval_sec"])
+    if "speed_include_server_tcp_rtt" in data:
+        raw["speed_include_server_tcp_rtt"] = _as_bool(data["speed_include_server_tcp_rtt"])
+    if "speed_tcp_connect_timeout_sec" in data:
+        raw["speed_tcp_connect_timeout_sec"] = float(data["speed_tcp_connect_timeout_sec"])
 
     return raw
