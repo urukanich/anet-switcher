@@ -278,14 +278,20 @@ def set_client_toml_address(path: Path, new_address: str) -> bool:
     return True
 
 
-def restart_anet_client(service_name: str) -> tuple[bool, str]:
-    """Перезапуск systemd-сервиса anet-client. Возвращает (успех, сообщение)."""
+def systemctl_action(service_name: str, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
+    """Локально: systemctl start|stop|restart. Возвращает (успех, сообщение)."""
+    action = (action or "").strip().lower()
+    if action not in ("start", "stop", "restart"):
+        return False, "action: start, stop или restart"
+    svc = (service_name or "").strip()
+    if not svc:
+        return False, "пустое имя сервиса"
     try:
         r = subprocess.run(
-            ["systemctl", "restart", service_name],
+            ["systemctl", action, svc],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout_sec,
         )
         if r.returncode == 0:
             return True, "ok"
@@ -296,3 +302,8 @@ def restart_anet_client(service_name: str) -> tuple[bool, str]:
         return False, "таймаут"
     except Exception as e:
         return False, str(e)
+
+
+def restart_anet_client(service_name: str) -> tuple[bool, str]:
+    """Перезапуск systemd-сервиса anet-client. Возвращает (успех, сообщение)."""
+    return systemctl_action(service_name, "restart", timeout_sec=30.0)

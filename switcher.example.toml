@@ -1,4 +1,5 @@
 # ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
+# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. README и anet-switcher.service).
 #
 # Сервис переключает anet-client на следующий сервер (round-robin) при:
 # - недоступности ANet (handshake не проходит);
@@ -7,7 +8,7 @@
 # Путь к client.toml (здесь будет подменяться [main] address)
 client_toml_path = "/opt/anet-client/client.toml"
 
-# Имя systemd-сервиса anet-client для перезапуска
+# Имя systemd-юнита anet-client на ЭТОМ хосте (round-robin и POST /updates/apply: stop → замена бинарника → start)
 anet_service_name = "anet-client"
 
 # Список серверов для round-robin (host:port). Порядок задаёт очерёдность переключения.
@@ -24,8 +25,73 @@ check_interval_sec = 60
 egress_check_url = "https://api.ipify.org"
 egress_check_timeout_sec = 10
 
+# --- GET /client/stats и GET /stats: трафик клиента (опционально) ---
+# Нужен хотя бы один источник: JSON-файл (если anet-client или скрипт пишет метрики) и/или
+# имя интерфейса (Ubuntu, /proc/net/dev) — байты/пакеты tun и т.д.
+# client_stats_file = "/var/run/anet-client-stats.json"
+# client_stats_network_iface = "tun0"
+# GET /metrics/speed: минимальный интервал между замерами (с), граница 2–120
+# client_stats_speed_min_interval_sec = 8
+# Опционально время TCP connect до каждого host:port из servers (не ICMP RTT)
+# speed_include_server_tcp_rtt = false
+# speed_tcp_connect_timeout_sec = 2.0
+
 # Порт SSH для проверки в GET /servers/status (только баннер SSH-)
 ssh_port = 22
+
+# --- Удалённое управление ANet-серверами по SSH (POST /servers/... stop|start|restart|exec) ---
+# Полная инструкция по ключам и authorized_keys — в README, раздел «Настройка SSH».
+#
+# 1) На хосте свитчера (под тем же пользователем, что запускает сервис, часто root):
+#    ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
+#    chmod 600 /root/.ssh/anet_switcher_ed25519
+# 2) С хоста свитчера на каждый сервер (разовый пароль или уже есть SSH):
+#    ssh-copy-id -i /root/.ssh/anet_switcher_ed25519.pub -p 22 USER@IP_СЕРВЕРА
+#    USER = ssh_remote_user, -p = ssh_port из этого конфига
+# 3) Проверка с хоста свитчера:
+#    ssh -i /root/.ssh/anet_switcher_ed25519 -o BatchMode=yes -p 22 USER@IP "echo ok"
+# 4) Включить remote_management_enabled = true и указать ssh_key_path (или оставить пустым —
+#    тогда Paramiko попробует agent и ~/.ssh/id_ed25519, id_rsa, …).
+#
+# Пока false — эндпоинты POST /servers/... возвращают 403.
+remote_management_enabled = false
+ssh_remote_user = "root"
+# Явный ключ (рекомендуется для systemd). Пустая строка / закомментировано — см. п. 4 выше.
+# ssh_key_path = "/root/.ssh/anet_switcher_ed25519"
+anet_server_service_name = "anet-server"
+ssh_exec_timeout_sec = 120
+# Непустой список = разрешены только команды, начинающиеся с этих префиксов (для POST .../exec)
+# ssh_exec_allowed_prefixes = ["systemctl ", "journalctl "]
+
+# --- Проверка обновлений (GET /updates/check): файл с тегом рядом с бинарником vs GitHub Releases ---
+# Клиент и сервер — сервисы systemd (здесь anet_service_name, на нодах — anet_server_service_name).
+# POST /updates/apply: stop systemd → бинарь + anet.tag → start; client.toml / server.toml не трогать.
+# Репозиторий upstream (owner/repo). Последний релиз: api.github.com/repos/.../releases/latest
+anet_github_repo = "ZeroTworu/anet"
+# Файл на хосте свитчера: одна строка, например v0.5.1 или 0.5.1. Нет файла → клиенту нужно обновление.
+anet_client_version_file = "/opt/anet-client/anet.tag"
+# На удалённых серверах: каталог установки — сюда после распаковки кладётся исполняемый anet-server и anet.tag.
+anet_server_install_dir = "/root/server"
+# Файл тега на сервере; по умолчанию {anet_server_install_dir}/anet.tag — строку можно опустить.
+# anet_server_version_file = "/root/server/anet.tag"
+# Явная пустая строка = не проверять серверы: anet_server_version_file = ""
+# Кэш ответа GitHub (сек), таймаут HTTP. Токен опционально (лимиты API): переменная ANET_GITHUB_TOKEN или ключ github_token
+github_releases_cache_sec = 300
+github_api_timeout_sec = 30
+# github_token = "ghp_..."
+
+# --- Применение обновлений (POST /updates/apply): GitHub → бинарники + anet.tag; конфиги не трогаются ---
+updates_apply_enabled = false
+anet_client_install_dir = "/opt/anet-client"
+anet_client_binary_name = "anet-client"
+anet_server_binary_name = "anet-server"
+github_download_timeout_sec = 300
+# updates_linux_arch_override = "amd64"
+
+# Счётчик переключений и last_switch_at между рестартами процесса (JSON рядом с каталогом switcher.toml)
+# Пустая строка state_persistence_path = "" — отключить; иначе путь по умолчанию: <каталог switcher.toml>/anet-switcher-state.json
+# state_persistence_path = "/var/lib/anet-switcher/state.json"
+# state_switch_history_max = 0   # сколько последних записей {at, from, to} хранить; 0 = только счётчик и время
 
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"

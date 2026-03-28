@@ -2,6 +2,12 @@
 
 Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**.
 
+Текущий HTTP API и настройки из TOML описаны в этом README (раздел **API** и блок **Конфигурация**). Планы на развитие — в **[ROADMAP.md](ROADMAP.md)**.
+
+## Целевая платформа
+
+Расчёт на **Ubuntu Server** (и близкие Debian-based системы): **anet-switcher** и **anet-client** крутятся как **systemd**-юниты, в продакшене обычно от **root** — нужен доступ к **`systemctl`**, к **`/proc/net/dev`** (статистика по интерфейсу туннеля), к каталогам **`/opt/anet-client`** и т.п. Под другие ОС проект не настраивается и не тестируется.
+
 ## Основания для переподключения
 
 1. **Недоступность VPN** — handshake ANet (Phase I → Phase II) до текущего сервера не проходит.
@@ -11,22 +17,23 @@
 
 ## Требования
 
+- **Ubuntu Server** (или совместимый дистрибутив с systemd и типичным деревом `/opt`).
 - Python 3.10+
 - Запущенный и настроенный **anet-client** (systemd unit `anet-client.service`)
 - Один общий **client.toml** с ключами; все серверы в списке должны быть доступны с теми же ключами (один `server_pub_key` на пул серверов или одинаковые ключи на всех)
 
 ## Установка
 
-На современных Debian/Ubuntu (PEP 668) пакеты нельзя ставить в системный Python через `pip install` — используйте **виртуальное окружение**:
+На Ubuntu/Debian из‑за PEP 668 пакеты не ставятся в системный Python через `pip install` в обход venv — используйте **виртуальное окружение**. В продакшене удобно держать проект в **`/opt/anet-switcher`** и запускать через **`anet-switcher.service`** (см. раздел про systemd).
 
 ```bash
-cd ~/anet-switcher   # или /opt/anet-switcher
+cd /opt/anet-switcher   # или другой каталог на сервере
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Без `sudo`: установка идёт в каталог `venv/` внутри проекта.
+Установка зависимостей идёт в каталог `venv/` внутри проекта (права на запись в этот каталог — у того пользователя, от кого вы запускаете `pip`; unit в репозитории рассчитан на **root**).
 
 ## Конфигурация
 
@@ -53,6 +60,97 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SWITCHER_INTERVAL` — интервал проверки (сек).
 - `ANET_EGRESS_URL` — URL для проверки egress IP.
 - `ANET_SWITCHER_API_HOST` / `ANET_SWITCHER_API_PORT` — хост/порт API (по умолчанию 127.0.0.1:8765).
+- `ANET_STATE_FILE` — путь к JSON со счётчиком переключений и `last_switch_at`; **пустая строка** отключает персистентность (переопределяет TOML).
+- `ANET_STATE_HISTORY_MAX` — сколько последних переключений держать в истории в файле и в **GET /status** (`0` = только счётчик и время).
+- `ANET_CLIENT_STATS_FILE` — путь к JSON со статистикой клиента для **GET /client/stats**.
+- `ANET_CLIENT_STATS_IFACE` — имя сетевого интерфейса на сервере (Ubuntu: счётчики из `/proc/net/dev`).
+- `ANET_SPEED_MIN_INTERVAL` — минимальный интервал (сек) между замерами для **GET /metrics/speed** (по умолчанию 8).
+- `ANET_SPEED_SERVER_RTT` — `1`/`true`: к ответу **GET /metrics/speed** добавить TCP connect до каждого `servers`.
+- `ANET_SPEED_TCP_TIMEOUT` — таймаут TCP connect (сек) для этого замера.
+- `ANET_REMOTE_MANAGEMENT` — `1`/`true` — включить удалённое управление серверами по SSH (см. ниже).
+- `ANET_SSH_USER` — пользователь SSH на серверах (по умолчанию `root`).
+- `ANET_SSH_KEY_PATH` — путь к приватному ключу; пусто — agent и стандартные `~/.ssh/id_*`.
+- `ANET_SERVER_SERVICE` — имя systemd-сервиса на удалённых серверах (по умолчанию `anet-server`).
+- `ANET_SSH_EXEC_TIMEOUT` — таймаут выполнения удалённой команды (сек).
+- `ANET_GITHUB_REPO` — репозиторий для проверки релизов (`owner/repo`).
+- `ANET_CLIENT_VERSION_FILE` — путь к файлу с тегом клиента на хосте свитчера.
+- `ANET_SERVER_INSTALL_DIR` — каталог установки anet-server на удалённых серверах (по умолчанию **`/root/server`**).
+- `ANET_SERVER_VERSION_FILE` — файл тега на серверах; переменная **не задана** → **`$ANET_SERVER_INSTALL_DIR/anet.tag`** (или `/root/server/anet.tag`); **задана пустой** — отключить проверку серверов.
+- `ANET_GITHUB_TOKEN` — токен для GitHub API (опционально).
+- `ANET_GITHUB_CACHE_SEC` / `ANET_GITHUB_API_TIMEOUT` — кэш и таймаут запроса к GitHub.
+- `ANET_GITHUB_DOWNLOAD_TIMEOUT` — таймаут скачивания артефактов релиза (сек), по умолчанию 300.
+- `ANET_UPDATES_APPLY` — `1`/`true` — разрешить **POST /updates/apply** (иначе эндпоинт отвечает **403**).
+- `ANET_CLIENT_INSTALL_DIR` — каталог установки клиента на хосте свитчера (по умолчанию `/opt/anet-client`).
+- `ANET_CLIENT_BINARY` / `ANET_SERVER_BINARY` — имена исполняемых файлов в zip-архивах релиза (по умолчанию `anet-client` / `anet-server`).
+- `ANET_UPDATES_LINUX_ARCH` — принудительно `amd64` или `arm64` для выбора zip клиента (`client-linux-{arch}_…`), если автоопределение `uname -m` не подходит.
+
+Дополнительно в TOML (управление ANet-серверами по SSH):
+
+- **remote_management_enabled** — пока `false`, эндпоинты `POST /servers/...` возвращают **403**.
+- **ssh_remote_user**, **ssh_key_path**, **anet_server_service_name**, **ssh_exec_timeout_sec**.
+- **ssh_exec_allowed_prefixes** — непустой список строк: для `.../exec` разрешены только команды, равные префиксу или начинающиеся с `префикс + пробел` (например `systemctl` разрешит `systemctl restart anet-server`).
+
+**Проверка обновлений (GET /updates/check):** рядом с бинарником клиента и сервера лежит **файл с одной строкой** — тег релиза (например `v0.5.1` или `0.5.1`). Если файла нет или строка пустая, считается, что **обновление нужно**. Сравнение с последним тегом на GitHub Releases ([`releases/latest`](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) для репозитория из конфига).
+
+**Клиент** на машине со свитчером, как правило, тоже работает как **systemd**-юнит (**`anet_service_name`**, по умолчанию `anet-client`): при переустановке/обновлении бинарника и файла тега нужно остановить сервис, заменить файлы и снова запустить (`systemctl`), **не трогая** `client.toml`. Это зеркалит сценарий на удалённых серверах, где **anet-server** управляется через **`anet_server_service_name`**.
+
+На **удалённых серверах** каталог установки по умолчанию **`/root/server`**: после развёртывания архива исполняемый **`anet-server`** и файл тега (например **`anet.tag`**) должны лежать в этой директории. **Конфиги** (`server.toml` и любые другие настройки) **не изменяются** — ни при **GET /updates/check**, ни при **POST /updates/apply** (только бинарь и файл тега).
+
+- **anet_github_repo** — `owner/repo` (по умолчанию `ZeroTworu/anet`).
+- **anet_client_version_file** — абсолютный путь к файлу тега **на хосте свитчера** (рядом с бинарником клиента; перезапуск выполняет **`anet_service_name`**). Нужен и для check, и для apply по клиенту.
+- **anet_server_install_dir** — каталог установки **anet-server** на удалённых машинах (по умолчанию **`/root/server`**).
+- **anet_server_version_file** — путь к файлу тега на каждом сервере; если ключ **не задан** (и нет **`ANET_SERVER_VERSION_FILE`**), используется **`{anet_server_install_dir}/anet.tag`**. Пустая строка в TOML — не проверять серверы. Чтение по SSH (нужны `remote_management_enabled` и доступ по SSH).
+- **github_releases_cache_sec**, **github_api_timeout_sec**, **github_download_timeout_sec**, опционально **github_token** или переменная **`ANET_GITHUB_TOKEN`** (лимиты API GitHub).
+
+**Применение обновлений (POST /updates/apply)** — по умолчанию **выключено** (`updates_apply_enabled = false`). После включения свитчер для выбранной версии релиза (`latest` или явный тег) скачивает с GitHub Releases zip-архивы в ожидаемом формате имени: клиент — `client-linux-{amd64|arm64}_{версия_без_v}.zip`, сервер — `server_{версия_без_v}.zip`; из архива извлекается файл с именем **`anet_client_binary_name`** / **`anet_server_binary_name`**. **Клиент:** на машине свитчера `systemctl stop` → замена бинарника в **`anet_client_install_dir`** и перезапись **`anet_client_version_file`** → `systemctl start` (**`anet_service_name`**). **Серверы:** для каждого хоста из `servers` (или подмножества в теле запроса) по SSH — stop **`anet_server_service_name`**, загрузка бинарника в **`anet_server_install_dir`**, запись файла тега (**`anet_server_version_file`**), start. Требуется **`remote_management_enabled`** и рабочий SSH так же, как для остальных **POST /servers/...**. Если `target` = `both` и обновление **клиента** завершилось с ошибкой, обновление серверов **не выполняется**. **На один процесс** uvicorn одновременно выполняется **не больше одного** apply (синхронного или фонового); повторный **POST** — **409** «обновление уже выполняется» (подробности в разделе **API** ниже).
+
+- **updates_apply_enabled** — явное включение **POST /updates/apply** (или env **`ANET_UPDATES_APPLY`**).
+- **anet_client_install_dir**, **anet_client_binary_name**, **anet_server_binary_name** — путь и имена бинарников (см. `switcher.example.toml`).
+- **updates_linux_arch_override** — `amd64` или `arm64`, если автоопределение архитектуры на сервере Ubuntu не подходит.
+- **state_persistence_path** — JSON для **`switches_count`** / **`last_switch_at`** (и опционально истории); пустая строка отключает; если ключ не задан в TOML — путь по умолчанию рядом с `switcher.toml`.
+- **state_switch_history_max** — число последних переключений в **`switch_history`**; **`0`** — не хранить историю, только счётчик и время.
+- **client_stats_file** — путь к JSON (опционально): поля **`rx_bytes`** / **`tx_bytes`** или алиасы **`bytes_in`** / **`bytes_out`**; при желании **`connections`**, **`uptime_seconds`**.
+- **client_stats_network_iface** — имя интерфейса на Ubuntu: накопительные **`rx_*`** / **`tx_*`** из **`/proc/net/dev`**.
+- **client_stats_speed_min_interval_sec** — для **GET /metrics/speed**: не считать скорость, пока с прошлой выборки прошло меньше этого числа секунд (кламп 2–120).
+- **speed_include_server_tcp_rtt** — добавлять в **GET /metrics/speed** поле **`servers_tcp_ms`** (время TCP connect до `host:port` из **`servers`**).
+- **speed_tcp_connect_timeout_sec** — таймаут connect для этого списка.
+
+### Настройка SSH на хосте свитчера и на серверах
+
+Свитчер подключается к хостам из `servers` (только **IP или имя** из `host:port`) по SSH как пользователь **ssh_remote_user** (часто `root`). Пароль в конфиге не задаётся: используются **ключ** (явный путь или стандартные `~/.ssh/id_*`) и при необходимости **ssh-agent**.
+
+**1. Ключ на машине, где крутится anet-switcher** (тот же пользователь, что в unit, обычно `root`; домашний каталог `/root`):
+
+```bash
+sudo mkdir -p /root/.ssh
+sudo chmod 700 /root/.ssh
+sudo ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
+sudo chmod 600 /root/.ssh/anet_switcher_ed25519
+```
+
+Имя файла может быть любым; в `switcher.toml` укажите его в **ssh_key_path** (например `/root/.ssh/anet_switcher_ed25519`).
+
+**Альтернатива:** не задавать **ssh_key_path** — тогда Paramiko попробует ключи из **ssh-agent** и типичные файлы в `/root/.ssh` (`id_ed25519`, `id_rsa`, …). Для systemd без агента надёжнее задать **ssh_key_path** явно.
+
+**2. Установка ключа на каждый ANet-сервер** — с хоста свитчера, пока есть разовый вход по паролю (или уже настроенный ключ) под пользователем **ssh_remote_user**:
+
+```bash
+ssh-copy-id -i /root/.ssh/anet_switcher_ed25519.pub -p 22 root@IP_СЕРВЕРА
+```
+
+Замените `root` на **ssh_remote_user**, если он другой. Повторите для каждого IP из `servers` (порт `-p` = **ssh_port**). Утилита при необходимости создаст `~/.ssh` на сервере и допишет ключ в `authorized_keys`.
+
+**3. Проверка входа без пароля** (на хосте свитчера):
+
+```bash
+ssh -i /root/.ssh/anet_switcher_ed25519 -o BatchMode=yes -p 22 root@IP_СЕРВЕРА "echo ok"
+```
+
+Подставьте **ssh_remote_user** и **ssh_port** как в конфиге. `BatchMode=yes` отключает запрос пароля: если команда прошла, свитчер сможет подключаться тем же способом.
+
+**4. Известные хосты (known_hosts):** при первом подключении код использует политику Paramiko **AutoAddPolicy** (ключ хоста может быть добавлен автоматически). Для строгой проверки заранее выполните с хоста свитчера обычный `ssh …` к каждому серверу и примите fingerprint, либо заполните `/root/.ssh/known_hosts` вручную.
+
+**5. Включение API:** в `switcher.toml` установите **remote_management_enabled = true** и перезапустите `anet-switcher`.
 
 ## Запуск под systemd
 
@@ -66,15 +164,17 @@ sudo nano /etc/systemd/system/anet-switcher.service
 
 В unit задайте:
 - **WorkingDirectory** — каталог с `main.py` (например `/home/user/anet-switcher` или `/opt/anet-switcher`).
-- **ExecStart** — интерпретатор из venv: `…/anet-switcher/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765`.
+- **ExecStart** — интерпретатор из venv: `…/anet-switcher/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765` (см. ниже — **один воркер**).
 - **Environment=ANET_SWITCHER_CONFIG** — путь к `switcher.toml`.
+
+**Один процесс uvicorn (обязательно).** Не используйте **`--workers 2`** и больше: корректная работа рассчитана на **один** worker. Состояние живёт в памяти процесса — фоновый цикл проверки VPN и переключений, счётчик переключений вместе с загрузкой с диска, базовая линия для **GET /metrics/speed**, кэш GitHub для **GET /updates/check**, слот и статус **POST /updates/apply**. При нескольких воркерах запросы распределяются между процессами → рассинхрон, гонки и «потерянный» прогресс apply. По умолчанию у uvicorn без **`--workers`** поднимается один процесс; при желании можно явно указать **`--workers 1`**.
 
 Пример для установки в домашний каталог:
 
 ```ini
 WorkingDirectory=/home/user/anet-switcher
 Environment=ANET_SWITCHER_CONFIG=/home/user/anet-client/switcher.toml
-ExecStart=/home/user/anet-switcher/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765
+ExecStart=/home/user/anet-switcher/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765 --workers 1
 ```
 
 Далее:
@@ -91,10 +191,21 @@ sudo systemctl start anet-switcher
 
 - **GET /** — кратко о сервисе.
 - **GET /health** — для проверки живости (healthcheck).
-- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`.
+- **GET /updates/check** — тег из файлов **anet_client_version_file** / **anet_server_version_file** (серверы по SSH) сравнивается с последним релизом на GitHub; нет файла или пустая строка → `update_required: true` для компонента. Поле **`update_required`** в корне: `true` / `false` / `null` (если проверка не настроена или есть ошибки/GitHub недоступен).
+- **POST /updates/apply** — скачать релиз с GitHub и обновить бинарники + файлы тегов (**`client.toml` / `server.toml` не меняются**). Тело JSON: **`target`**: `client` | `servers` | `both` (по умолчанию `both`); **`version`**: `latest` или тег (`v0.5.1` / `0.5.1`); **`hosts`**: `null` или список IP/имён хостов из **`servers`** — для `servers` и `both`; **`background`**: `true` — ответ **202**, работа в фоне (параллельно можно смотреть **GET /updates/apply/status**). **В процессе одного apply (синхронного или фонового) второй запрос — 409** («обновление уже выполняется»), в том числе смесь sync + background. По умолчанию **`background`: false** — синхронный ответ **200**/**500** с полным результатом. Без **`updates_apply_enabled`** — **403**. Для серверов нужны **`remote_management_enabled`** и SSH; иначе **403** / ошибка по контексту. После успешного apply кэш ответа GitHub для check сбрасывается.
+- **GET /updates/apply/status** — снимок прогресса фонового apply: **`running`**, **`phase`**, **`message`**, **`tag`**, **`servers_total`** / **`servers_done`**, **`current_host`**, **`sftp_transferred`** / **`sftp_total`**, **`started_at`** / **`finished_at`**, итог в **`result`** после завершения; **`slot_busy`** — занят ли глобальный слот apply (в т.ч. во время **синхронного** POST). См. раздел **«Один процесс uvicorn»** при запуске под systemd — тот же процесс обслуживает весь сервис.
+- **GET /client/stats** и **GET /stats** (одинаковый ответ) — статистика трафика клиента на Ubuntu, если задан **`client_stats_file`** и/или **`client_stats_network_iface`** (счётчики из **`/proc/net/dev`**). JSON: **`ok`**, **`collected_at`**, **`sources`** (`file`, `network_iface`), при ошибках частичного источника — массив **`errors`**. Без настроенных источников **`ok`: false** и подсказка в **`errors`**.
+- **GET /metrics/speed** — скорость по туннелю: производная **`rx_*`** / **`tx_*`** в байт/с и Мбит/с по тем же источникам, что и **GET /client/stats**; между запросами хранится предыдущий снимок (минимальный интервал — **`client_stats_speed_min_interval_sec`**). Поля **`ready`**, **`rx_mbps`**, **`tx_mbps`**, **`interval_sec`** и т.д. по каждому источнику. После переключения сервера или перезапуска клиента базовая линия сбрасывается. Опционально **`servers_tcp_ms`** — время установки TCP до каждого адреса из **`servers`** (**`speed_include_server_tcp_rtt`**).
+- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`, **`switch_history`** (заполняется, если **`state_switch_history_max`** больше нуля), а также из текущего конфига **`single_server`** и **`can_switch`**. При заданном пути персистентности (по умолчанию — JSON рядом с каталогом `switcher.toml`, см. **`state_persistence_path`**) счётчик и время последнего переключения восстанавливаются после рестарта процесса.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py.
-- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client.
+- **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
+- **POST /servers/exec** — одна команда на нескольких хостах: тело `{"command": "..." | ["argv", ...], "hosts": null | ["ip", ...]}`. Логируется. Учитывается **ssh_exec_allowed_prefixes**, если задан.
+- **POST /servers/{host}/stop** | **/start** | **/restart** — `systemctl stop|start|restart` на указанном хосте (хост должен входить в `servers` как `host:port`).
+- **POST /servers/{host}/exec** — выполнить команду на одном сервере: тело `{"command": "строка" | ["argv0", ...]}`, stdout/stderr и `exit_code` в ответе.
+- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client. При одном сервере в `servers` — **400** (переключать некуда).
 - **GET /docs** — Swagger UI.
+
+Удалённое управление требует **remote_management_enabled = true** в конфиге (или `ANET_REMOTE_MANAGEMENT=1`), SSH-доступ с машины свитчера до хостов из `servers`, ключ или agent. Для неизвестных хостов используется политика Paramiko **AutoAddPolicy** (ключи лучше заранее добавить в `known_hosts`).
 
 По умолчанию API слушает `127.0.0.1:8765` (только localhost).
 
@@ -104,20 +215,20 @@ sudo systemctl start anet-switcher
   1. Читается текущий `address` из `client.toml`.
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если **ANet недоступен** или **egress IP ≠ IP сервера** — берётся следующий в списке `servers` (round-robin), в `client.toml` подменяется `address`, выполняется `systemctl restart anet-client`.
-- Если в списке только один сервер, переключение не выполняется (некуда переключать).
+- Если **ANet недоступен** или **egress IP ≠ IP сервера** — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` подменяется `address`, выполняется `systemctl restart anet-client`.
+- Если в списке **только один** сервер, **address не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
+
+Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers`.
 
 ## Особенности реализации
 
-- **Round-robin при одном сервере**: если в `servers` только один адрес, переключение не выполняется (следующий в списке совпадает с текущим).
-- **Состояние при рестарте**: счётчик переключений `switches_count` и время `last_switch_at` хранятся только в памяти; при перезапуске процесса свитчера обнуляются.
-
-## Roadmap
-
-Подробный план развития, текущие ограничения и новые возможности — в [ROADMAP.md](ROADMAP.md).
+- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены `address` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
+- **Скорость туннеля**: см. **GET /metrics/speed**; нужны те же **`client_stats_*`**, что для **GET /client/stats**. После **POST /switch**, автоматического round-robin и перезапуска при одном сервере накопленная база для скорости обнуляется.
+- **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
 
 ## Безопасность
 
 - Не держите API свитчера открытым в интернет: в unit по умолчанию `--host 127.0.0.1`.
+- **POST /updates/apply** опасен при утечке доступа к API: меняет бинарники и перезапускает сервисы. Держите **`updates_apply_enabled = false`**, пока явно не нужно; комбинируйте с привязкой API к localhost.
 - Конфиг и client.toml содержат чувствительные данные — права доступа только у root/нужного пользователя.
 - Для перезапуска anet-client сервис запускается от root; при необходимости можно вынести вызов `systemctl` в отдельный helper с правами (sudoers).
