@@ -4,7 +4,7 @@
 
 На серверах каталог установки по умолчанию /root/server (см. anet_server_install_dir): бинарник и anet.tag;
 отсутствие файла тега по SSH трактуется как у клиента — update_required: true.
-после развёртывания лежат там. Клиент на хосте свитчера — systemd-юнит anet_service_name; при apply — stop/start
+Клиент на хосте свитчера — systemd-юнит anet_service_name; при apply — stop/start
 вокруг замены бинарника и тега. Конфиги (server.toml, client.toml и т.д.) этим модулем не изменяются;
 POST /updates/apply (updates_apply.py) обновляет только бинарники и файл тега, не трогая конфигурацию.
 """

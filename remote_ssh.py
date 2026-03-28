@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import shlex
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import paramiko
@@ -160,6 +162,39 @@ def _ssh_client_connect(
     return client
 
 
+def _sftp_put_callback(
+    host: str,
+    remote_path: str,
+    total: int,
+    progress_hook: Callable[[int, int], None] | None = None,
+):
+    """Лог раз в ~30 с + опциональный hook для API статуса (не чаще ~1 с)."""
+    last_log = [0.0]
+    last_hook = [0.0]
+
+    def cb(transferred: int, t: int) -> None:
+        now = time.monotonic()
+        denom = t if t > 0 else total
+        if now - last_log[0] >= 30.0:
+            pct = f"{100 * transferred // denom}%" if denom else "?"
+            log.info(
+                "SFTP %s:%s прогресс %s / %s байт (%s)",
+                host,
+                remote_path,
+                transferred,
+                denom or total,
+                pct,
+            )
+            last_log[0] = now
+        if progress_hook is not None:
+            done = bool(denom and transferred >= denom)
+            if done or now - last_hook[0] >= 1.0:
+                progress_hook(transferred, denom or total)
+                last_hook[0] = now
+
+    return cb
+
+
 def sftp_put_file(
     host: str,
     port: int,
@@ -169,6 +204,7 @@ def sftp_put_file(
     remote_path: str,
     timeout: float,
     mode: int = 0o755,
+    progress_hook: Callable[[int, int], None] | None = None,
 ) -> None:
     """Загрузка файла по SFTP. Создаёт родительские каталоги на удалённой стороне при необходимости."""
     client = _ssh_client_connect(host, port, username, key_path, timeout)
@@ -190,7 +226,13 @@ def sftp_put_file(
                             sftp.mkdir(cur)
                         except OSError:
                             pass
-            sftp.put(str(local_path), remote_path)
+            sz = local_path.stat().st_size
+            log.info("SFTP начало %s -> %s:%s (%s байт)", local_path, host, remote_path, sz)
+            sftp.put(
+                str(local_path),
+                remote_path,
+                callback=_sftp_put_callback(host, remote_path, sz, progress_hook),
+            )
             sftp.chmod(remote_path, mode)
         finally:
             sftp.close()

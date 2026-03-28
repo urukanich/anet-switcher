@@ -39,7 +39,13 @@ from remote_ssh import (
 )
 from state_persist import load_persistent_state, save_persistent_state
 from updates import build_updates_report
-from updates_apply import run_apply
+from updates_apply import (
+    get_apply_status,
+    release_apply_slot,
+    run_apply,
+    try_begin_background_apply,
+    try_reserve_apply_slot,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -135,6 +141,10 @@ class UpdatesApplyBody(BaseModel):
     target: Literal["client", "servers", "both"] = "both"
     version: str = Field("latest", description="latest или тег релиза, например v0.5.1 / 0.5.1")
     hosts: list[str] | None = Field(None, description="Для servers/both: подмножество хостов из servers; null — все")
+    background: bool = Field(
+        False,
+        description="true: ответ 202, работа в фоне; статус — GET /updates/apply/status",
+    )
 
 
 def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
@@ -351,9 +361,50 @@ def updates_apply(body: UpdatesApplyBody):
         server_hosts = hlist
 
     ver = (body.version or "latest").strip() or "latest"
-    result = run_apply(cfg, body.target, ver, server_hosts)
-    code = 200 if result.get("ok") else 500
-    return JSONResponse(result, status_code=code)
+
+    if body.background:
+        if not try_begin_background_apply(cfg, body.target, ver, server_hosts):
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "обновление уже выполняется",
+                    "status": get_apply_status(),
+                },
+                status_code=409,
+            )
+        return JSONResponse(
+            {
+                "ok": True,
+                "accepted": True,
+                "message": "Обновление запущено в фоне; GET /updates/apply/status",
+            },
+            status_code=202,
+        )
+
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "обновление уже выполняется",
+                "status": get_apply_status(),
+            },
+            status_code=409,
+        )
+    try:
+        result = run_apply(cfg, body.target, ver, server_hosts)
+        code = 200 if result.get("ok") else 500
+        return JSONResponse(result, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.get("/updates/apply/status")
+def updates_apply_status():
+    """
+    Снимок прогресса фонового POST /updates/apply с background=true.
+    Один процесс uvicorn — статус в памяти; при нескольких воркерах не шарится.
+    """
+    return get_apply_status()
 
 
 @app.get("/servers/status")
