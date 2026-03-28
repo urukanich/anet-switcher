@@ -35,6 +35,7 @@ from remote_ssh import (
     run_remote_command,
     systemd_remote_action,
 )
+from state_persist import load_persistent_state, save_persistent_state
 from updates import build_updates_report
 from updates_apply import run_apply
 
@@ -45,9 +46,42 @@ logging.basicConfig(
 )
 log = logging.getLogger("anet-switcher")
 
+# Минимум секунд между перезапусками anet-client при одном сервере (без смены address).
+SINGLE_SERVER_RESTART_COOLDOWN_SEC = 90.0
+
+
+def _hydrate_state_from_disk(cfg: dict) -> None:
+    sc, ls, hist = load_persistent_state(cfg)
+    with _state_lock:
+        _state["switches_count"] = sc
+        _state["last_switch_at"] = ls
+        _state["switch_history"] = hist
+
+
+def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
+    max_h = max(0, int(cfg.get("state_switch_history_max") or 0))
+    now = time.time()
+    with _state_lock:
+        _state["last_switch_at"] = now
+        _state["switches_count"] = _state.get("switches_count", 0) + 1
+        if max_h > 0:
+            hist = list(_state.get("switch_history") or [])
+            hist.append({"at": now, "from": from_addr, "to": to_addr})
+            if len(hist) > max_h:
+                hist = hist[-max_h:]
+            _state["switch_history"] = hist
+        else:
+            _state["switch_history"] = []
+        sc = _state["switches_count"]
+        ls = _state["last_switch_at"]
+        hist_out = list(_state.get("switch_history") or [])
+    save_persistent_state(cfg, sc, ls, hist_out)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
+    _hydrate_state_from_disk(cfg)
     if cfg.get("servers"):
         t = threading.Thread(target=_run_check_loop, daemon=True)
         t.start()
@@ -75,6 +109,8 @@ _state = {
     "last_switch_at": None,
     "last_error": None,
     "switches_count": 0,
+    "last_single_server_restart_at": None,
+    "switch_history": [],
 }
 _state_lock = threading.Lock()
 
@@ -191,6 +227,31 @@ def _run_check_loop():
 
                 next_addr = _next_server_round_robin(servers, current_address)
                 if not next_addr or next_addr == current_address:
+                    if len(servers) == 1:
+                        now = time.time()
+                        with _state_lock:
+                            last_rs = _state.get("last_single_server_restart_at")
+                            if last_rs is not None and (now - last_rs) < SINGLE_SERVER_RESTART_COOLDOWN_SEC:
+                                time.sleep(interval)
+                                continue
+                        log.warning(
+                            "Один сервер в servers — перезапуск %s без смены address",
+                            service_name,
+                        )
+                        ok, msg = restart_anet_client(service_name)
+                        with _state_lock:
+                            _state["last_single_server_restart_at"] = time.time()
+                            if ok:
+                                _state["last_error"] = None
+                            else:
+                                _state["last_error"] = f"restart (один сервер): {msg}"
+                        if ok:
+                            log.info("anet-client перезапущен (один сервер в конфиге)")
+                        else:
+                            log.error("Не удалось перезапустить %s: %s", service_name, msg)
+                        time.sleep(interval)
+                        continue
+
                     log.warning("Нет другого сервера для переключения")
                     with _state_lock:
                         _state["last_error"] = "нет другого сервера"
@@ -202,9 +263,8 @@ def _run_check_loop():
                     if ok:
                         with _state_lock:
                             _state["current_server"] = next_addr
-                            _state["last_switch_at"] = time.time()
-                            _state["switches_count"] = _state.get("switches_count", 0) + 1
                             _state["last_error"] = None
+                        _record_switch(cfg, current_address, next_addr)
                         log.info("Переключено на %s, anet-client перезапущен", next_addr)
                     else:
                         with _state_lock:
@@ -469,8 +529,13 @@ def server_remote_exec(host: str, body: ExecBody):
 
 @app.get("/status")
 def status():
+    cfg = load_config()
+    servers = list(cfg.get("servers") or [])
     with _state_lock:
         s = _state.copy()
+    s.pop("last_single_server_restart_at", None)
+    s["single_server"] = len(servers) == 1
+    s["can_switch"] = len(servers) > 1
     return JSONResponse(s)
 
 
@@ -484,6 +549,17 @@ def switch_next():
 
     if not servers:
         return JSONResponse({"ok": False, "error": "список серверов пуст"}, status_code=400)
+
+    if len(servers) == 1:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "в конфиге один сервер — переключение round-robin невозможно",
+                "single_server": True,
+                "can_switch": False,
+            },
+            status_code=400,
+        )
 
     current_address, _ = read_client_toml(client_toml)
     next_addr = _next_server_round_robin(servers, current_address)
@@ -499,9 +575,8 @@ def switch_next():
 
     with _state_lock:
         _state["current_server"] = next_addr
-        _state["last_switch_at"] = time.time()
-        _state["switches_count"] = _state.get("switches_count", 0) + 1
         _state["last_error"] = None
+    _record_switch(cfg, current_address or "", next_addr)
 
     return {"ok": True, "switched_to": next_addr}
 

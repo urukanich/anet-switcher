@@ -53,6 +53,8 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SWITCHER_INTERVAL` — интервал проверки (сек).
 - `ANET_EGRESS_URL` — URL для проверки egress IP.
 - `ANET_SWITCHER_API_HOST` / `ANET_SWITCHER_API_PORT` — хост/порт API (по умолчанию 127.0.0.1:8765).
+- `ANET_STATE_FILE` — путь к JSON со счётчиком переключений и `last_switch_at`; **пустая строка** отключает персистентность (переопределяет TOML).
+- `ANET_STATE_HISTORY_MAX` — сколько последних переключений держать в истории в файле и в **GET /status** (`0` = только счётчик и время).
 - `ANET_REMOTE_MANAGEMENT` — `1`/`true` — включить удалённое управление серверами по SSH (см. ниже).
 - `ANET_SSH_USER` — пользователь SSH на серверах (по умолчанию `root`).
 - `ANET_SSH_KEY_PATH` — путь к приватному ключу; пусто — agent и стандартные `~/.ssh/id_*`.
@@ -93,6 +95,8 @@ sudo nano /opt/anet-client/switcher.toml
 - **updates_apply_enabled** — явное включение **POST /updates/apply** (или env **`ANET_UPDATES_APPLY`**).
 - **anet_client_install_dir**, **anet_client_binary_name**, **anet_server_binary_name** — путь и имена бинарников (см. `switcher.example.toml`).
 - **updates_linux_arch_override** — `amd64` или `arm64`, если автоопределение архивов на Linux не подходит.
+- **state_persistence_path** — JSON для **`switches_count`** / **`last_switch_at`** (и опционально истории); пустая строка отключает; если ключ не задан в TOML — путь по умолчанию рядом с `switcher.toml`.
+- **state_switch_history_max** — число последних переключений в **`switch_history`**; **`0`** — не хранить историю, только счётчик и время.
 
 ### Настройка SSH на хосте свитчера и на серверах
 
@@ -170,13 +174,13 @@ sudo systemctl start anet-switcher
 - **GET /health** — для проверки живости (healthcheck).
 - **GET /updates/check** — тег из файлов **anet_client_version_file** / **anet_server_version_file** (серверы по SSH) сравнивается с последним релизом на GitHub; нет файла или пустая строка → `update_required: true` для компонента. Поле **`update_required`** в корне: `true` / `false` / `null` (если проверка не настроена или есть ошибки/GitHub недоступен).
 - **POST /updates/apply** — скачать релиз с GitHub и обновить бинарники + файлы тегов (**`client.toml` / `server.toml` не меняются**). Тело JSON: **`target`**: `client` | `servers` | `both` (по умолчанию `both`); **`version`**: `latest` или тег (`v0.5.1` / `0.5.1`); **`hosts`**: `null` или список IP/имён хостов из **`servers`** — для `servers` и `both` (фильтр целей; только разрешённые хосты из конфига). Без **`updates_apply_enabled`** — **403**. Для серверов нужны **`remote_management_enabled`** и SSH; иначе **403** / ошибка по контексту. Успех — **200** и `"ok": true` в JSON; при частичных сбоях возможен **500** с деталями по `client` / `servers`. После успешного apply кэш ответа GitHub для check сбрасывается.
-- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`.
+- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`, **`switch_history`** (заполняется, если **`state_switch_history_max`** больше нуля), а также из текущего конфига **`single_server`** и **`can_switch`**. При заданном пути персистентности (по умолчанию — JSON рядом с каталогом `switcher.toml`, см. **`state_persistence_path`**) счётчик и время последнего переключения восстанавливаются после рестарта процесса.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py.
 - **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
 - **POST /servers/exec** — одна команда на нескольких хостах: тело `{"command": "..." | ["argv", ...], "hosts": null | ["ip", ...]}`. Логируется. Учитывается **ssh_exec_allowed_prefixes**, если задан.
 - **POST /servers/{host}/stop** | **/start** | **/restart** — `systemctl stop|start|restart` на указанном хосте (хост должен входить в `servers` как `host:port`).
 - **POST /servers/{host}/exec** — выполнить команду на одном сервере: тело `{"command": "строка" | ["argv0", ...]}`, stdout/stderr и `exit_code` в ответе.
-- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client.
+- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client. При одном сервере в `servers` — **400** (переключать некуда).
 - **GET /docs** — Swagger UI.
 
 Удалённое управление требует **remote_management_enabled = true** в конфиге (или `ANET_REMOTE_MANAGEMENT=1`), SSH-доступ с машины свитчера до хостов из `servers`, ключ или agent. Для неизвестных хостов используется политика Paramiko **AutoAddPolicy** (ключи лучше заранее добавить в `known_hosts`).
@@ -189,13 +193,15 @@ sudo systemctl start anet-switcher
   1. Читается текущий `address` из `client.toml`.
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если **ANet недоступен** или **egress IP ≠ IP сервера** — берётся следующий в списке `servers` (round-robin), в `client.toml` подменяется `address`, выполняется `systemctl restart anet-client`.
-- Если в списке только один сервер, переключение не выполняется (некуда переключать).
+- Если **ANet недоступен** или **egress IP ≠ IP сервера** — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` подменяется `address`, выполняется `systemctl restart anet-client`.
+- Если в списке **только один** сервер, **address не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
+
+Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers`.
 
 ## Особенности реализации
 
-- **Round-robin при одном сервере**: если в `servers` только один адрес, переключение не выполняется (следующий в списке совпадает с текущим).
-- **Состояние при рестарте**: счётчик переключений `switches_count` и время `last_switch_at` хранятся только в памяти; при перезапуске процесса свитчера обнуляются.
+- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены `address` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
+- **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
 
 ## Roadmap
 

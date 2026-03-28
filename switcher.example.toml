@@ -76,6 +76,11 @@ anet_server_binary_name = "anet-server"
 github_download_timeout_sec = 300
 # updates_linux_arch_override = "amd64"
 
+# Счётчик переключений и last_switch_at между рестартами процесса (JSON рядом с каталогом switcher.toml)
+# Пустая строка state_persistence_path = "" — отключить; иначе путь по умолчанию: <каталог switcher.toml>/anet-switcher-state.json
+# state_persistence_path = "/var/lib/anet-switcher/state.json"
+# state_switch_history_max = 0   # сколько последних записей {at, from, to} хранить; 0 = только счётчик и время
+
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"
 api_port = 8765

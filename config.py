@@ -66,7 +66,13 @@ def load_config() -> dict:
         "updates_linux_arch_override": os.environ.get("ANET_UPDATES_LINUX_ARCH", "").strip(),
         "api_host": os.environ.get("ANET_SWITCHER_API_HOST", "127.0.0.1"),
         "api_port": int(os.environ.get("ANET_SWITCHER_API_PORT", "8765")),
+        "state_persistence_path": "",
+        "state_switch_history_max": 0,
     }
+    if "ANET_STATE_FILE" in os.environ:
+        raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
+    if "ANET_STATE_HISTORY_MAX" in os.environ:
+        raw["state_switch_history_max"] = int(os.environ["ANET_STATE_HISTORY_MAX"])
     if "ANET_SERVER_VERSION_FILE" in os.environ:
         raw["anet_server_version_file"] = os.environ["ANET_SERVER_VERSION_FILE"].strip()
     else:
@@ -149,5 +155,13 @@ def load_config() -> dict:
 
     if "anet_server_version_file" not in os.environ and "anet_server_version_file" not in data:
         raw["anet_server_version_file"] = str(Path(raw["anet_server_install_dir"]) / "anet.tag")
+
+    if "ANET_STATE_FILE" not in os.environ:
+        if "state_persistence_path" in data:
+            raw["state_persistence_path"] = str(data["state_persistence_path"]).strip()
+        else:
+            raw["state_persistence_path"] = str(config_path.parent / "anet-switcher-state.json")
+    if "ANET_STATE_HISTORY_MAX" not in os.environ and "state_switch_history_max" in data:
+        raw["state_switch_history_max"] = int(data["state_switch_history_max"])
 
     return raw
