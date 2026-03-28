@@ -2,7 +2,8 @@
 """
 Проверка обновлений ANet: тег в файле рядом с бинарником vs последний релиз на GitHub.
 
-На серверах каталог установки по умолчанию /root/server (см. anet_server_install_dir): бинарник и anet.tag
+На серверах каталог установки по умолчанию /root/server (см. anet_server_install_dir): бинарник и anet.tag;
+отсутствие файла тега по SSH трактуется как у клиента — update_required: true.
 после развёртывания лежат там. Клиент на хосте свитчера — systemd-юнит anet_service_name; при apply — stop/start
 вокруг замены бинарника и тега. Конфиги (server.toml, client.toml и т.д.) этим модулем не изменяются;
 POST /updates/apply (updates_apply.py) обновляет только бинарники и файл тега, не трогая конфигурацию.
@@ -151,6 +152,14 @@ def fetch_latest_github_tag(
         return None, str(e)
 
 
+def _ssh_stderr_suggests_missing_file(code: int, err: str, out: str) -> bool:
+    """cat без файла на Ubuntu обычно: exit 1 и «No such file or directory» в stderr."""
+    if code == 0:
+        return False
+    msg = f"{err or ''}\n{out or ''}".lower()
+    return "no such file" in msg or "cannot stat" in msg
+
+
 def read_remote_tag_file(
     host: str,
     ssh_port: int,
@@ -159,7 +168,10 @@ def read_remote_tag_file(
     remote_path: str,
     timeout: float,
 ) -> tuple[str | None, str | None]:
-    """SSH: cat файла. (содержимое или None, ошибка или None)."""
+    """
+    SSH: cat файла. (содержимое первой строки или None, ошибка или None).
+    Файла нет — (None, None), как у локального read_version_tag_file: дальше compare_local_to_remote → нужен апдейт.
+    """
     path = (remote_path or "").strip()
     if not path:
         return None, "пустой путь к файлу тега на сервере"
@@ -167,6 +179,8 @@ def read_remote_tag_file(
     try:
         code, out, err = run_remote_command(host, ssh_port, user, key_path, cmd, timeout)
         if code != 0:
+            if _ssh_stderr_suggests_missing_file(code, err or "", out or ""):
+                return None, None
             return None, (err or out or f"exit {code}").strip() or f"exit {code}"
         line = (out.splitlines()[0] if out else "").strip()
         return (line if line else None), None
