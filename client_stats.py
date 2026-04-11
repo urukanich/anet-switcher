@@ -146,7 +146,7 @@ def build_client_stats_report(cfg: dict) -> dict[str, Any]:
         out["ok"] = True
     elif not fp and not iface:
         out["errors"].append(
-            "не заданы client_stats_file и client_stats_network_iface — см. README и switcher.example.toml"
+            "не заданы client_stats_file и client_stats_network_iface — см. docs/manual.md и switcher.example.toml"
         )
 
     return out

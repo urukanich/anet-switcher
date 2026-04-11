@@ -1,5 +1,5 @@
 # ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
-# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. README и anet-switcher.service).
+# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. docs/manual.md и anet-switcher.service).
 #
 # Сервис переключает anet-client на следующий сервер (round-robin) при:
 # - недоступности ANet (handshake не проходит);
@@ -40,7 +40,7 @@ egress_check_timeout_sec = 10
 ssh_port = 22
 
 # --- Удалённое управление ANet-серверами по SSH (POST /servers/... stop|start|restart|exec) ---
-# Полная инструкция по ключам и authorized_keys — в README, раздел «Настройка SSH».
+# Полная инструкция по ключам и authorized_keys — docs/manual.md, раздел «Настройка SSH».
 #
 # 1) На хосте свитчера (под тем же пользователем, что запускает сервис, часто root):
 #    ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
@@ -94,12 +94,12 @@ github_download_timeout_sec = 300
 # --- Первичная установка anet-server на чистую ноду (POST /servers/bootstrap) ---
 # Отдельно от POST /updates/apply: создаётся каталог, бинарник из server_{версия}.zip, anet.tag, server.toml, systemd unit.
 # Нужны remote_management_enabled = true и anet_server_bootstrap_enabled = true. Тот же слот, что у apply (не параллелить).
-# Хост в теле запроса может быть НЕ из servers: пустой anet_server_bootstrap_host_allowlist = любой SSH-хост (риск — см. README).
+# Хост в теле запроса может быть НЕ из servers: пустой anet_server_bootstrap_host_allowlist = любой SSH-хост (риск — см. docs/manual.md).
 # Непустой allowlist: только перечисленные имена/IP или хосты из servers.
 # anet_server_bootstrap_enabled = false
 # anet_server_bootstrap_host_allowlist = ["10.0.0.50"]
 # Шаблон server.toml в формате upstream ANet (секции [network], [server], [crypto], …), не устаревший [main]/listen:
-# https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs — плейсхолдеры см. README и examples/server.toml.minimal
+# https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs — плейсхолдеры см. docs/bootstrap.md и examples/server.toml.minimal
 # anet_server_bootstrap_server_toml_template = "/etc/anet-switcher/server.toml.template"
 # Имя файла в install_dir (только безопасные символы), по умолчанию server.toml
 # anet_server_bootstrap_server_toml_name = "server.toml"
