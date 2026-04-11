@@ -12,7 +12,7 @@ from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Query
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 from pydantic import BaseModel, Field
@@ -41,6 +41,7 @@ from remote_ssh import (
 )
 from state_persist import load_persistent_state, save_persistent_state
 from updates import build_updates_report
+from server_bootstrap import run_bootstrap
 from updates_apply import (
     get_apply_status,
     release_apply_slot,
@@ -114,7 +115,8 @@ app = FastAPI(
         {"name": "updates", "description": "Сравнение тегов с GitHub и применение релизов"},
         {
             "name": "servers",
-            "description": "Проверка и управление удалёнными ANet-серверами по SSH (нужен remote_management_enabled)",
+            "description": "Проверка и управление удалёнными ANet-серверами по SSH (remote_management_enabled); "
+            "bootstrap — первичная установка (дополнительно anet_server_bootstrap_enabled)",
         },
         {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
     ],
@@ -169,6 +171,21 @@ class UpdatesApplyBody(BaseModel):
     )
 
 
+class ServerBootstrapBody(BaseModel):
+    host: str | None = Field(None, description="Один SSH-хост (IP или DNS)")
+    hosts: list[str] | None = Field(None, description="Несколько хостов; можно вместе с host")
+    version: str = Field("latest", description="latest или тег релиза (тот же zip server_* что у apply)")
+    anet_listen: str = Field(
+        "0.0.0.0:8443",
+        description="Строка listen для server.toml и подсказки host:port для servers",
+    )
+    if_present: Literal["fail", "skip", "reinstall"] = Field(
+        "fail",
+        description="fail: 409 если уже есть бинарь/unit; skip: пропустить; reinstall: stop и перезапись",
+    )
+    dry_run: bool = Field(False, description="true: только проверки и метаданные, без SFTP/systemctl")
+
+
 def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
     if not cfg.get("remote_management_enabled"):
         return JSONResponse(
@@ -176,6 +193,15 @@ def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
                 "ok": False,
                 "error": "remote_management_enabled=false: удалённое управление по SSH отключено",
             },
+            status_code=403,
+        )
+    return None
+
+
+def _require_bootstrap_enabled(cfg: dict) -> JSONResponse | None:
+    if not cfg.get("anet_server_bootstrap_enabled"):
+        return JSONResponse(
+            {"ok": False, "error": "anet_server_bootstrap_enabled=false"},
             status_code=403,
         )
     return None
@@ -348,12 +374,17 @@ def metrics_speed():
 
 
 @app.get("/updates/check", tags=["updates"])
-def updates_check():
+def updates_check(
+    include_diagnostics: bool = Query(
+        False,
+        description="Добавить объект diagnostics: кэш GitHub, разбор semver тегов, время SSH cat по нодам, метаданные файла тега клиента",
+    ),
+):
     """
     Сравнение тега из файла рядом с бинарником (клиент на этой машине, серверы по SSH)
     с последним релизом на GitHub. Нет файла или пустой файл — считается, что обновление нужно.
     """
-    return build_updates_report(load_config())
+    return build_updates_report(load_config(), diagnostics=include_diagnostics)
 
 
 @app.post("/updates/apply", tags=["updates"])
@@ -434,7 +465,12 @@ def updates_apply_status():
 
 
 @app.get("/servers/status", tags=["servers"])
-def servers_status():
+def servers_status(
+    include_diagnostics: bool = Query(
+        False,
+        description="Добавить по нодам diagnostics (хост, порты, A-запись, превью SSH-баннера) и общий блок diagnostics",
+    ),
+):
     """
     Статус всех серверов из конфига: ANet (handshake) и SSH (баннер).
     Для каждого сервера возвращаются ok/message и время проверки в мс.
@@ -445,6 +481,7 @@ def servers_status():
     ssh_port = int(cfg.get("ssh_port", 22))
     result = []
     _, keys = read_client_toml(client_toml)
+    k = keys or {}
 
     for address in servers:
         address = (address or "").strip()
@@ -459,16 +496,91 @@ def servers_status():
 
         # SSH (баннер)
         t0 = time.perf_counter()
-        ssh_ok, ssh_msg = check_ssh_banner(host, ssh_port)
+        ssh_ok, ssh_msg, ssh_banner = check_ssh_banner(
+            host, ssh_port, banner_preview=include_diagnostics
+        )
         ssh_ms = int((time.perf_counter() - t0) * 1000)
 
-        result.append({
+        row = {
             "server": address,
             "anet": {"ok": anet_ok, "message": anet_msg, "ms": anet_ms},
             "ssh": {"ok": ssh_ok, "message": ssh_msg, "ms": ssh_ms},
-        })
+        }
+        if include_diagnostics:
+            d = {
+                "parsed_host": host,
+                "anet_port": anet_port,
+                "ssh_port": ssh_port,
+                "resolved_ipv4": get_server_ip(host),
+            }
+            if ssh_banner:
+                d["ssh_banner_preview"] = ssh_banner
+            row["diagnostics"] = d
+        result.append(row)
 
-    return {"servers": result}
+    out: dict = {"servers": result}
+    if include_diagnostics:
+        out["diagnostics"] = {
+            "client_toml_path": str(client_toml),
+            "client_toml_keys": {
+                "has_private_key": bool((k.get("private_key") or "").strip()),
+                "has_server_pub_key": bool((k.get("server_pub_key") or "").strip()),
+            },
+        }
+    return out
+
+
+@app.post("/servers/bootstrap", tags=["servers"])
+def servers_bootstrap(body: ServerBootstrapBody):
+    """
+    Первичная установка anet-server на «пустую» ноду: zip с GitHub, бинарник, anet.tag, server.toml, systemd unit.
+    Требует remote_management_enabled и anet_server_bootstrap_enabled; занимает тот же слот, что POST /updates/apply.
+    """
+    cfg = load_config()
+    be = _require_bootstrap_enabled(cfg)
+    if be:
+        return be
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+
+    targets: list[str] = []
+    if body.host and str(body.host).strip():
+        targets.append(str(body.host).strip())
+    if body.hosts:
+        for h in body.hosts:
+            hs = str(h).strip()
+            if hs and hs not in targets:
+                targets.append(hs)
+    if not targets:
+        return JSONResponse({"ok": False, "error": "укажите host и/или непустой hosts"}, status_code=400)
+
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "занят слот обновления (идёт POST /updates/apply или другой bootstrap)",
+            },
+            status_code=409,
+        )
+    try:
+        out = run_bootstrap(
+            cfg,
+            targets,
+            body.version.strip() or "latest",
+            (body.anet_listen or "0.0.0.0:8443").strip(),
+            body.if_present,
+            body.dry_run,
+        )
+        if not out.get("ok") and out.get("error") and not out.get("results"):
+            code = 400 if out.get("error_code") == "host_not_allowlisted" else 500
+            return JSONResponse(out, status_code=code)
+        if any(r.get("http_status") == 409 for r in (out.get("results") or [])):
+            return JSONResponse(out, status_code=409)
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
 
 
 @app.post("/servers/restart", tags=["servers"])
@@ -628,7 +740,12 @@ def server_remote_exec(host: str, body: ExecBody):
 
 
 @app.get("/status", tags=["switcher"])
-def status():
+def status(
+    include_speed: bool = Query(
+        True,
+        description="Добавить объект speed (как GET /metrics/speed): rx/tx, готовность, опционально TCP до servers",
+    ),
+):
     cfg = load_config()
     servers = list(cfg.get("servers") or [])
     with _state_lock:
@@ -636,6 +753,8 @@ def status():
     s.pop("last_single_server_restart_at", None)
     s["single_server"] = len(servers) == 1
     s["can_switch"] = len(servers) > 1
+    if include_speed:
+        s["speed"] = build_speed_report(cfg)
     return JSONResponse(s)
 
 

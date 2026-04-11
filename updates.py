@@ -24,7 +24,12 @@ from remote_ssh import hosts_from_servers, run_remote_command
 log = logging.getLogger("anet-switcher.updates")
 
 _github_cache_lock = threading.Lock()
-_github_cache: dict = {"tag": None, "fetched_at": 0.0, "error": None}
+_github_cache: dict = {
+    "tag": None,
+    "fetched_at": 0.0,
+    "error": None,
+    "last_request_from_cache": False,
+}
 
 
 def invalidate_github_release_cache() -> None:
@@ -33,6 +38,7 @@ def invalidate_github_release_cache() -> None:
         _github_cache["tag"] = None
         _github_cache["fetched_at"] = 0.0
         _github_cache["error"] = None
+        _github_cache["last_request_from_cache"] = False
 
 
 def normalize_tag(s: str) -> str:
@@ -67,6 +73,16 @@ def _parse_version(s: str) -> Version | None:
         return Version(n)
     except InvalidVersion:
         return None
+
+
+def _tag_parse_diagnostics(local: str | None, latest: str | None) -> dict:
+    """Разбор тегов для include_diagnostics (без раздувания основного ответа)."""
+    return {
+        "normalized_local": normalize_tag(local) if local else None,
+        "normalized_latest": normalize_tag(latest) if latest else None,
+        "local_semver_ok": _parse_version(local) is not None if local else None,
+        "latest_semver_ok": _parse_version(latest) is not None if latest else None,
+    }
 
 
 def compare_local_to_remote(local: str | None, remote: str | None) -> tuple[bool | None, str | None]:
@@ -107,6 +123,8 @@ def fetch_latest_github_tag(
     """
     repo = (repo or "").strip().strip("/")
     if not repo or "/" not in repo:
+        with _github_cache_lock:
+            _github_cache["last_request_from_cache"] = False
         return None, "некорректный anet_github_repo (нужно owner/name)"
 
     now = time.time()
@@ -116,7 +134,9 @@ def fetch_latest_github_tag(
             and _github_cache["error"] is None
             and (now - _github_cache["fetched_at"]) < max(0, cache_sec)
         ):
+            _github_cache["last_request_from_cache"] = True
             return _github_cache["tag"], None
+        _github_cache["last_request_from_cache"] = False
 
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     headers = {
@@ -134,6 +154,7 @@ def fetch_latest_github_tag(
                 _github_cache["tag"] = None
                 _github_cache["fetched_at"] = now
                 _github_cache["error"] = msg
+                _github_cache["last_request_from_cache"] = False
             return None, msg
         r.raise_for_status()
         data = r.json()
@@ -142,6 +163,7 @@ def fetch_latest_github_tag(
             _github_cache["tag"] = tag
             _github_cache["fetched_at"] = now
             _github_cache["error"] = None if tag else "пустой tag_name в ответе"
+            _github_cache["last_request_from_cache"] = False
         if not tag:
             return None, "пустой tag_name в ответе GitHub"
         return tag, None
@@ -149,6 +171,7 @@ def fetch_latest_github_tag(
         log.warning("GitHub releases/latest: %s", e)
         with _github_cache_lock:
             _github_cache["error"] = str(e)
+            _github_cache["last_request_from_cache"] = False
         return None, str(e)
 
 
@@ -188,7 +211,7 @@ def read_remote_tag_file(
         return None, str(e)
 
 
-def build_updates_report(cfg: dict) -> dict:
+def build_updates_report(cfg: dict, *, diagnostics: bool = False) -> dict:
     repo = (cfg.get("anet_github_repo") or "ZeroTworu/anet").strip()
     timeout = float(max(5, cfg.get("github_api_timeout_sec", 30)))
     cache_sec = int(max(0, cfg.get("github_releases_cache_sec", 300)))
@@ -265,11 +288,13 @@ def build_updates_report(cfg: dict) -> dict:
         key_path = cfg.get("ssh_key_path")
         exec_timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
         for h in hosts:
+            t_cat = time.perf_counter()
             local, err = read_remote_tag_file(
                 h, ssh_port, user, key_path, server_file, min(exec_timeout, 60.0)
             )
+            cat_ms = int((time.perf_counter() - t_cat) * 1000)
             if err:
-                out["servers"].append({
+                row = {
                     "host": h,
                     "configured": True,
                     "version_file": server_file,
@@ -278,10 +303,13 @@ def build_updates_report(cfg: dict) -> dict:
                     "update_required": None,
                     "detail": err,
                     "error": err,
-                })
+                }
+                if diagnostics:
+                    row["remote_read_ms"] = cat_ms
+                out["servers"].append(row)
                 continue
             need, detail = compare_local_to_remote(local, latest)
-            out["servers"].append({
+            row = {
                 "host": h,
                 "configured": True,
                 "version_file": server_file,
@@ -289,7 +317,11 @@ def build_updates_report(cfg: dict) -> dict:
                 "latest_tag": latest,
                 "update_required": need,
                 "detail": detail,
-            })
+            }
+            if diagnostics:
+                row["remote_read_ms"] = cat_ms
+                row["tag_parse"] = _tag_parse_diagnostics(local, latest)
+            out["servers"].append(row)
 
     flags: list[bool | None] = []
     if out["client"] and out["client"].get("configured"):
@@ -308,5 +340,43 @@ def build_updates_report(cfg: dict) -> dict:
         out["update_required"] = False
     else:
         out["update_required"] = None
+
+    if diagnostics:
+        now = time.time()
+        releases_url = f"https://api.github.com/repos/{repo}/releases/latest"
+        with _github_cache_lock:
+            fa = float(_github_cache.get("fetched_at") or 0)
+            diag = {
+                "github": {
+                    "releases_latest_url": releases_url,
+                    "cache_fetched_at": fa if fa else None,
+                    "cache_age_sec": round(now - fa, 3) if fa else None,
+                    "last_request_served_from_cache": bool(_github_cache.get("last_request_from_cache")),
+                    "cached_tag": _github_cache.get("tag"),
+                    "cached_error": _github_cache.get("error"),
+                    "github_token_configured": bool(token),
+                    "github_api_timeout_sec": timeout,
+                    "github_releases_cache_sec": cache_sec,
+                },
+                "client_tags": _tag_parse_diagnostics(
+                    (out.get("client") or {}).get("local_tag") if (out.get("client") or {}).get("configured") else None,
+                    latest,
+                ),
+            }
+        clin = out.get("client") or {}
+        if clin.get("configured") and clin.get("version_file"):
+            cf: dict = {}
+            try:
+                vp = Path(str(clin["version_file"])).expanduser()
+                if vp.is_file():
+                    st = vp.stat()
+                    cf["mtime_unix"] = round(st.st_mtime, 3)
+                    cf["size_bytes"] = st.st_size
+                else:
+                    cf["file_exists"] = False
+            except OSError as e:
+                cf["stat_error"] = str(e)
+            diag["client_version_file"] = cf
+        out["diagnostics"] = diag
 
     return out

@@ -88,6 +88,20 @@ anet_server_binary_name = "anet-server"
 github_download_timeout_sec = 300
 # updates_linux_arch_override = "amd64"
 
+# --- Первичная установка anet-server на чистую ноду (POST /servers/bootstrap) ---
+# Отдельно от POST /updates/apply: создаётся каталог, бинарник из server_{версия}.zip, anet.tag, server.toml, systemd unit.
+# Нужны remote_management_enabled = true и anet_server_bootstrap_enabled = true. Тот же слот, что у apply (не параллелить).
+# Хост в теле запроса может быть НЕ из servers: пустой anet_server_bootstrap_host_allowlist = любой SSH-хост (риск — см. README).
+# Непустой allowlist: только перечисленные имена/IP или хосты из servers.
+# anet_server_bootstrap_enabled = false
+# anet_server_bootstrap_host_allowlist = ["10.0.0.50"]
+# Шаблон server.toml (плейсхолдеры: {ssh_host}, {anet_listen}, {install_dir}, {binary_name}, {service_name}, {server_toml_remote_path})
+# anet_server_bootstrap_server_toml_template = "/etc/anet-switcher/server.toml.template"
+# Имя файла в install_dir (только безопасные символы), по умолчанию server.toml
+# anet_server_bootstrap_server_toml_name = "server.toml"
+# Опционально свой unit (иначе встроенный минимальный unit для Type=simple + ExecStart)
+# anet_server_bootstrap_unit_template = "/etc/anet-switcher/anet-server.service.template"
+
 # Счётчик переключений и last_switch_at между рестартами процесса (JSON рядом с каталогом switcher.toml)
 # Пустая строка state_persistence_path = "" — отключить; иначе путь по умолчанию: <каталог switcher.toml>/anet-switcher-state.json
 # state_persistence_path = "/var/lib/anet-switcher/state.json"

@@ -182,8 +182,23 @@ def get_server_ip(host: str) -> str | None:
 TCP_TIMEOUT = 5.0
 
 
-def check_ssh_banner(host: str, port: int = 22, timeout: float = TCP_TIMEOUT) -> tuple[bool, str]:
-    """Проверка SSH по TCP и баннеру SSH-. Возвращает (успех, сообщение)."""
+def _ssh_banner_preview(data: bytes) -> str | None:
+    if not data:
+        return None
+    line = data.split(b"\n", 1)[0].decode("ascii", errors="replace").strip()
+    if len(line) > 120:
+        line = line[:117] + "..."
+    return line or None
+
+
+def check_ssh_banner(
+    host: str,
+    port: int = 22,
+    timeout: float = TCP_TIMEOUT,
+    *,
+    banner_preview: bool = False,
+) -> tuple[bool, str, str | None]:
+    """Проверка SSH по TCP и баннеру SSH-. Возвращает (успех, сообщение, префикс баннера или None)."""
     sock = None
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -194,14 +209,15 @@ def check_ssh_banner(host: str, port: int = 22, timeout: float = TCP_TIMEOUT) ->
         sock.close()
         sock = None
         if data and b"SSH-" in data:
-            return True, "OK"
-        return False, "не SSH (нет баннера)"
+            prev = _ssh_banner_preview(data) if banner_preview else None
+            return True, "OK", prev
+        return False, "не SSH (нет баннера)", None
     except socket.timeout:
-        return False, "таймаут"
+        return False, "таймаут", None
     except socket.gaierror as e:
-        return False, f"DNS/адрес: {e}"
+        return False, f"DNS/адрес: {e}", None
     except OSError as e:
-        return False, str(e)
+        return False, str(e), None
     finally:
         if sock is not None:
             try:
