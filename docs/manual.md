@@ -31,7 +31,7 @@
 Из клона репозитория на целевой машине:
 
 ```bash
-git clone https://github.com/ZeroTworu/anet-switcher.git /opt/anet-switcher
+git clone https://github.com/urukanich/anet-switcher.git /opt/anet-switcher
 cd /opt/anet-switcher
 sudo ./scripts/install-ubuntu.sh --install-apt-deps
 ```

@@ -2,6 +2,8 @@
 
 Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**: проверка handshake ANet и совпадения внешнего IP с IP текущего сервера; при сбое — смена `address` в `client.toml` и **`systemctl restart anet-client`**.
 
+Проект сделан для **автоматизации и развёртывания** в экосистеме **[ANet](https://github.com/ZeroTworu/anet)** (Rust VPN client/server): свитчер на машине с **anet-client**, несколько **anet-server**, опционально bootstrap нод, проверка и установка релизов с GitHub, HTTP API — чтобы при сбоях и обновлениях реже править конфиги вручную.
+
 | Документ | Содержание |
 |----------|------------|
 | **[docs/manual.md](docs/manual.md)** | Конфигурация, переменные окружения, SSH, systemd, полный список **API**, поведение, безопасность |
@@ -20,7 +22,7 @@
 ### Вариант A: скрипт (рекомендуется)
 
 ```bash
-git clone https://github.com/ZeroTworu/anet-switcher.git /opt/anet-switcher
+git clone https://github.com/urukanich/anet-switcher.git /opt/anet-switcher
 cd /opt/anet-switcher
 sudo ./scripts/install-ubuntu.sh --install-apt-deps
 ```
