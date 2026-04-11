@@ -2,6 +2,8 @@
 """SQLite: шаблоны server.toml / client.toml, привязки host → шаблон сервера, импорт из инфраструктуры."""
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
 import threading
 import time
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 _lock = threading.Lock()
+log = logging.getLogger("anet-switcher.config-db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_templates (
@@ -37,6 +40,27 @@ CREATE TABLE IF NOT EXISTS client_templates (
     body TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS apply_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    detail_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_apply_audit_at ON apply_audit(at DESC);
+CREATE TABLE IF NOT EXISTS server_host_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS server_host_group_members (
+    group_id INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (group_id, host),
+    FOREIGN KEY (group_id) REFERENCES server_host_groups(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_shgm_group ON server_host_group_members(group_id);
 """
 
 
@@ -58,6 +82,24 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def _run_migrations(conn: sqlite3.Connection) -> None:
+    """Версия схемы в server_config_meta (schema_version); расширения — новыми шагами."""
+    row = conn.execute("SELECT value FROM server_config_meta WHERE key = ?", ("schema_version",)).fetchone()
+    v = 0
+    if row and str(row["value"]).strip().isdigit():
+        v = int(str(row["value"]).strip())
+    if v < 1:
+        conn.execute(
+            "INSERT OR REPLACE INTO server_config_meta (key, value) VALUES (?, ?)",
+            ("schema_version", "1"),
+        )
+    if v < 2:
+        conn.execute(
+            "INSERT OR REPLACE INTO server_config_meta (key, value) VALUES (?, ?)",
+            ("schema_version", "2"),
+        )
+
+
 @contextmanager
 def connect(cfg: dict) -> Iterator[sqlite3.Connection]:
     path = (cfg.get("anet_server_config_db") or "").strip()
@@ -71,6 +113,7 @@ def connect(cfg: dict) -> Iterator[sqlite3.Connection]:
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             _ensure_schema(conn)
+            _run_migrations(conn)
             yield conn
             conn.commit()
         except Exception:
@@ -267,3 +310,181 @@ def delete_client_template(cfg: dict, name: str) -> tuple[bool, str | None]:
             return False, "шаблон не найден"
         conn.execute("DELETE FROM client_templates WHERE id = ?", (int(row["id"]),))
         return True, None
+
+
+def list_host_groups(cfg: dict) -> list[dict[str, Any]]:
+    with connect(cfg) as conn:
+        cur = conn.execute(
+            """
+            SELECT g.id, g.name, COUNT(m.host) AS member_count
+            FROM server_host_groups g
+            LEFT JOIN server_host_group_members m ON m.group_id = g.id
+            GROUP BY g.id
+            ORDER BY g.name
+            """
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def create_host_group(cfg: dict, name: str) -> dict[str, Any]:
+    n = (name or "").strip()
+    if not n:
+        raise ValueError("пустое имя группы")
+    now = time.time()
+    with connect(cfg) as conn:
+        cur = conn.execute(
+            "INSERT INTO server_host_groups (name, updated_at) VALUES (?, ?)",
+            (n, now),
+        )
+        return {"id": int(cur.lastrowid), "name": n, "updated_at": now}
+
+
+def delete_host_group(cfg: dict, name: str) -> tuple[bool, str | None]:
+    n = (name or "").strip()
+    if not n:
+        return False, "пустое имя"
+    with connect(cfg) as conn:
+        cur = conn.execute("DELETE FROM server_host_groups WHERE name = ?", (n,))
+        if cur.rowcount == 0:
+            return False, "группа не найдена"
+        return True, None
+
+
+def get_host_group_member_hosts(cfg: dict, group_name: str) -> list[str]:
+    n = (group_name or "").strip()
+    if not n:
+        return []
+    with connect(cfg) as conn:
+        cur = conn.execute(
+            """
+            SELECT m.host FROM server_host_group_members m
+            JOIN server_host_groups g ON g.id = m.group_id
+            WHERE g.name = ?
+            ORDER BY m.host
+            """,
+            (n,),
+        )
+        return [str(r["host"]) for r in cur.fetchall()]
+
+
+def resolve_host_groups_union(cfg: dict, group_names: list[str]) -> dict[str, Any]:
+    """
+    Объединение участников нескольких групп (теги / роли).
+    Все имена групп должны существовать в БД; иначе ok=false и missing_groups.
+    """
+    normalized = sorted({(n or "").strip() for n in group_names if n and str(n).strip()})
+    if not normalized:
+        return {
+            "ok": False,
+            "error": "пустой список имён групп",
+            "error_code": "configure_host_groups_any_empty",
+            "hosts": [],
+        }
+    with connect(cfg) as conn:
+        ph = ",".join("?" * len(normalized))
+        cur = conn.execute(
+            f"SELECT g.name FROM server_host_groups g WHERE g.name IN ({ph})",
+            normalized,
+        )
+        found = {str(r["name"]) for r in cur.fetchall()}
+    missing = sorted(set(normalized) - found)
+    if missing:
+        return {
+            "ok": False,
+            "error": f"группы не найдены в БД: {missing}",
+            "error_code": "configure_host_groups_union_missing",
+            "hosts": [],
+            "missing_groups": missing,
+        }
+    with connect(cfg) as conn:
+        ph = ",".join("?" * len(normalized))
+        cur = conn.execute(
+            f"""
+            SELECT DISTINCT m.host
+            FROM server_host_group_members m
+            JOIN server_host_groups g ON g.id = m.group_id
+            WHERE g.name IN ({ph})
+            ORDER BY m.host
+            """,
+            normalized,
+        )
+        hosts = [str(r["host"]) for r in cur.fetchall()]
+    return {"ok": True, "hosts": hosts, "resolved_groups": normalized}
+
+
+def replace_host_group_members(
+    cfg: dict,
+    group_name: str,
+    hosts: list[str],
+    *,
+    allowed_hosts: set[str],
+) -> dict[str, Any]:
+    """Полная замена списка участников; каждый host должен входить в allowed_hosts (обычно hosts из servers)."""
+    gn = (group_name or "").strip()
+    if not gn:
+        return {"ok": False, "error": "пустое имя группы"}
+    norm = sorted({h.strip() for h in hosts if h and str(h).strip()})
+    bad = [h for h in norm if h not in allowed_hosts]
+    if bad:
+        return {"ok": False, "error": f"хост не из servers: {bad}", "rejected": bad}
+    now = time.time()
+    with connect(cfg) as conn:
+        cur = conn.execute("SELECT id FROM server_host_groups WHERE name = ?", (gn,))
+        row = cur.fetchone()
+        if not row:
+            return {"ok": False, "error": f"группа не найдена: {gn!r}", "error_code": "host_group_not_found"}
+        gid = int(row["id"])
+        conn.execute("DELETE FROM server_host_group_members WHERE group_id = ?", (gid,))
+        for h in norm:
+            conn.execute(
+                "INSERT INTO server_host_group_members (group_id, host, updated_at) VALUES (?, ?, ?)",
+                (gid, h, now),
+            )
+        conn.execute("UPDATE server_host_groups SET updated_at = ? WHERE id = ?", (now, gid))
+    return {"ok": True, "name": gn, "members": norm, "count": len(norm)}
+
+
+def append_audit_log(cfg: dict, kind: str, ok: bool, detail: dict[str, Any]) -> None:
+    """Журнал применений configure / bootstrap / apply_client. Ошибки записи не пробрасываются."""
+    try:
+        path = (cfg.get("anet_server_config_db") or "").strip()
+        if not path:
+            return
+        k = (kind or "").strip()
+        if not k:
+            return
+        dj = json.dumps(detail or {}, ensure_ascii=False)
+        with connect(cfg) as conn:
+            conn.execute(
+                "INSERT INTO apply_audit (at, kind, ok, detail_json) VALUES (?, ?, ?, ?)",
+                (time.time(), k, 1 if ok else 0, dj),
+            )
+    except Exception as e:
+        log.warning("append_audit_log: %s", e)
+
+
+def list_audit_log(cfg: dict, limit: int = 100) -> dict[str, Any]:
+    lim = max(1, min(int(limit), 500))
+    try:
+        with connect(cfg) as conn:
+            cur = conn.execute(
+                "SELECT id, at, kind, ok, detail_json FROM apply_audit ORDER BY id DESC LIMIT ?",
+                (lim,),
+            )
+            rows = []
+            for r in cur.fetchall():
+                rows.append(
+                    {
+                        "id": int(r["id"]),
+                        "at": float(r["at"]),
+                        "kind": str(r["kind"]),
+                        "ok": bool(r["ok"]),
+                        "detail": json.loads(r["detail_json"] or "{}"),
+                    }
+                )
+        return {"ok": True, "entries": rows}
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "entries": []}
+    except Exception as e:
+        log.warning("list_audit_log: %s", e)
+        return {"ok": False, "error": str(e), "entries": []}

@@ -93,6 +93,10 @@ def load_config() -> dict:
         "api_basic_user": os.environ.get("ANET_API_BASIC_USER", "").strip(),
         "api_basic_password": os.environ.get("ANET_API_BASIC_PASSWORD", ""),
         "api_auth_public_extra_paths": [],
+        "observability_bandwidth_probe_enabled": False,
+        "observability_bandwidth_probe_megabytes": 4,
+        "observability_bandwidth_ssh_timeout_sec": 120.0,
+        "api_post_rate_limit_per_minute": int(os.environ.get("ANET_POST_RATE_LIMIT", "0")),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -234,6 +238,14 @@ def load_config() -> dict:
         raw["api_auth_public_extra_paths"] = [
             str(p).strip() for p in data["api_auth_public_extra_paths"] if p and str(p).strip()
         ]
+    if "observability_bandwidth_probe_enabled" in data:
+        raw["observability_bandwidth_probe_enabled"] = _as_bool(data["observability_bandwidth_probe_enabled"])
+    if "observability_bandwidth_probe_megabytes" in data:
+        raw["observability_bandwidth_probe_megabytes"] = int(data["observability_bandwidth_probe_megabytes"])
+    if "observability_bandwidth_ssh_timeout_sec" in data:
+        raw["observability_bandwidth_ssh_timeout_sec"] = float(data["observability_bandwidth_ssh_timeout_sec"])
+    if "api_post_rate_limit_per_minute" in data:
+        raw["api_post_rate_limit_per_minute"] = int(data["api_post_rate_limit_per_minute"])
 
     if not (raw.get("anet_server_config_db") or "").strip():
         sp = (raw.get("state_persistence_path") or "").strip()

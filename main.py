@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 from typing import Literal
@@ -22,6 +23,7 @@ from client_stats import build_client_stats_report
 from api_auth import check_http_api_auth, validate_api_auth_config
 from config import load_config
 from speed_metrics import build_speed_report, reset_speed_baseline
+from observability import collect_servers_status
 from checker import (
     check_anet_reachable,
     check_ssh_banner,
@@ -54,6 +56,8 @@ from updates_apply import (
     try_begin_background_apply,
     try_reserve_apply_slot,
 )
+from rate_limit import check_post_rate_limit
+from bandwidth_ssh import attach_bandwidth_to_server_rows
 
 logging.basicConfig(
     level=logging.INFO,
@@ -121,7 +125,7 @@ app = FastAPI(
         {
             "name": "servers",
             "description": "Проверка и управление удалёнными ANet-серверами по SSH (remote_management_enabled); "
-            "bootstrap — первичная установка (дополнительно anet_server_bootstrap_enabled)",
+            "bootstrap — первичная установка (anet_server_bootstrap_enabled); SQLite: шаблоны, группы хостов, audit",
         },
         {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
     ],
@@ -133,6 +137,15 @@ async def _api_auth_middleware(request: Request, call_next):
     resp = check_http_api_auth(request, load_config())
     if resp is not None:
         return resp
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _post_rate_limit_middleware(request: Request, call_next):
+    """Регистрируется после auth → выполняется первым на входящем запросе (лимит POST до проверки токена)."""
+    rl = check_post_rate_limit(request, load_config())
+    if rl is not None:
+        return rl
     return await call_next(request)
 
 
@@ -213,10 +226,32 @@ class ConfigBindingBody(BaseModel):
 
 
 class ServersConfigureBody(BaseModel):
-    hosts: list[str] | None = Field(None, description="null — все хосты из привязок в SQLite")
+    hosts: list[str] | None = Field(
+        None,
+        description="null — все хосты из привязок; список — подмножество servers. Не задавать вместе с host_group / host_groups_any",
+    )
+    host_group: str | None = Field(
+        None,
+        description="Имя группы из GET /servers/config/host-groups; только с hosts=null. Хосты группы ∩ servers; без template_name — только с привязкой в БД",
+    )
+    host_groups_any: list[str] | None = Field(
+        None,
+        description="Несколько имён групп — объединение участников (теги); только с hosts=null; не вместе с host_group",
+    )
     template_name: str | None = Field(None, description="На этот запуск подставить другой шаблон (тело из БД)")
     dry_run: bool = Field(False, description="true: не SFTP, только rendered_preview")
     restart: bool = Field(True, description="После заливки server.toml — systemctl restart сервиса сервера")
+
+
+class HostGroupCreateBody(BaseModel):
+    name: str = Field(..., description="Уникальное имя группы SSH-хостов")
+
+
+class HostGroupMembersPutBody(BaseModel):
+    hosts: list[str] = Field(
+        default_factory=list,
+        description="Полный список хостов (IP/DNS как в servers); пустой список очищает группу. Каждый хост ∈ servers",
+    )
 
 
 class ClientApplyBody(BaseModel):
@@ -607,63 +642,62 @@ def servers_status(
         False,
         description="Добавить по нодам diagnostics (хост, порты, A-запись, превью SSH-баннера) и общий блок diagnostics",
     ),
+    include_icmp: bool = Query(
+        False,
+        description="Добавить по нодам icmp: один системный ping до хоста (без ANet); по умолчанию выкл.",
+    ),
 ):
     """
     Статус всех серверов из конфига: ANet (handshake) и SSH (баннер).
     Для каждого сервера возвращаются ok/message и время проверки в мс.
     """
     cfg = load_config()
-    servers = list(cfg.get("servers") or [])
-    client_toml = Path(cfg["client_toml_path"])
-    ssh_port = int(cfg.get("ssh_port", 22))
-    result = []
-    _, keys = read_client_toml(client_toml)
-    k = keys or {}
+    return collect_servers_status(
+        cfg,
+        include_diagnostics=include_diagnostics,
+        include_icmp=include_icmp,
+    )
 
-    for address in servers:
-        address = (address or "").strip()
-        if not address:
-            continue
-        host, anet_port = parse_address(address)
 
-        # ANet
-        t0 = time.perf_counter()
-        anet_ok, anet_msg = check_anet_reachable(host, anet_port, keys) if keys else (False, "нет ключей")
-        anet_ms = int((time.perf_counter() - t0) * 1000)
-
-        # SSH (баннер)
-        t0 = time.perf_counter()
-        ssh_ok, ssh_msg, ssh_banner = check_ssh_banner(
-            host, ssh_port, banner_preview=include_diagnostics
-        )
-        ssh_ms = int((time.perf_counter() - t0) * 1000)
-
-        row = {
-            "server": address,
-            "anet": {"ok": anet_ok, "message": anet_msg, "ms": anet_ms},
-            "ssh": {"ok": ssh_ok, "message": ssh_msg, "ms": ssh_ms},
-        }
-        if include_diagnostics:
-            d = {
-                "parsed_host": host,
-                "anet_port": anet_port,
-                "ssh_port": ssh_port,
-                "resolved_ipv4": get_server_ip(host),
-            }
-            if ssh_banner:
-                d["ssh_banner_preview"] = ssh_banner
-            row["diagnostics"] = d
-        result.append(row)
-
-    out: dict = {"servers": result}
-    if include_diagnostics:
-        out["diagnostics"] = {
-            "client_toml_path": str(client_toml),
-            "client_toml_keys": {
-                "has_private_key": bool((k.get("private_key") or "").strip()),
-                "has_server_pub_key": bool((k.get("server_pub_key") or "").strip()),
-            },
-        }
+@app.get("/servers/observability", tags=["servers"])
+def servers_observability(
+    include_icmp: bool = Query(
+        True,
+        description="Включить ICMP (системный ping) по каждой ноде; можно выключить в средах без ping/ICMP",
+    ),
+    include_speed: bool = Query(
+        True,
+        description="Добавить объект speed как у GET /metrics/speed (туннель, опционально TCP RTT по конфигу)",
+    ),
+    include_diagnostics: bool = Query(
+        False,
+        description="Как у GET /servers/status?include_diagnostics=true",
+    ),
+    include_bandwidth: bool = Query(
+        False,
+        description="Тяжёлый замер полосы по SSH (dd нулей); нужен remote_management и observability_bandwidth_probe_enabled в конфиге",
+    ),
+):
+    """
+    Единый снимок наблюдаемости: статус нод (ANet, SSH, опционально ICMP) и при необходимости скорость туннеля.
+    Не требует изменений upstream ANet.
+    """
+    cfg = load_config()
+    out: dict = {
+        "ok": True,
+        "collected_at": time.time(),
+        **collect_servers_status(
+            cfg,
+            include_diagnostics=include_diagnostics,
+            include_icmp=include_icmp,
+        ),
+    }
+    if include_speed:
+        out["speed"] = build_speed_report(cfg)
+    else:
+        out["speed"] = None
+    if include_bandwidth:
+        attach_bandwidth_to_server_rows(cfg, out.get("servers") or [])
     return out
 
 
@@ -804,6 +838,83 @@ def servers_config_get_status():
     if not st.get("ok"):
         return JSONResponse(st, status_code=503)
     return st
+
+
+@app.get("/servers/config/audit", tags=["servers"])
+def servers_config_audit(limit: int = Query(100, ge=1, le=500, description="Число последних записей журнала")):
+    """Журнал применений: **configure**, **bootstrap**, **apply_client** (SQLite **apply_audit**)."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return server_cfg_db.list_audit_log(cfg, limit)
+
+
+@app.get("/servers/config/host-groups", tags=["servers"])
+def servers_config_host_groups_list():
+    """Группы SSH-хостов для массового **POST /servers/configure** (**host_group**)."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return {"host_groups": server_cfg_db.list_host_groups(cfg)}
+
+
+@app.post("/servers/config/host-groups", tags=["servers"])
+def servers_config_host_groups_create(body: HostGroupCreateBody):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    try:
+        return server_cfg_db.create_host_group(cfg, str(body.name).strip())
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except sqlite3.IntegrityError:
+        return JSONResponse({"ok": False, "error": "группа с таким именем уже есть"}, status_code=409)
+
+
+@app.delete("/servers/config/host-groups/{name}", tags=["servers"])
+def servers_config_host_groups_delete(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    ok, err = server_cfg_db.delete_host_group(cfg, name)
+    if ok:
+        return {"ok": True, "deleted": name}
+    return JSONResponse({"ok": False, "error": err or "не найдена"}, status_code=404)
+
+
+@app.get("/servers/config/host-groups/{name}", tags=["servers"])
+def servers_config_host_groups_get(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    members = server_cfg_db.get_host_group_member_hosts(cfg, name)
+    groups = server_cfg_db.list_host_groups(cfg)
+    row = next((g for g in groups if g.get("name") == name), None)
+    if not row:
+        return JSONResponse({"ok": False, "error": "группа не найдена"}, status_code=404)
+    return {"ok": True, "name": name, "id": row.get("id"), "members": members}
+
+
+@app.put("/servers/config/host-groups/{name}/members", tags=["servers"])
+def servers_config_host_groups_put_members(name: str, body: HostGroupMembersPutBody):
+    """Полная замена списка хостов в группе; каждый хост должен быть в **servers** конфига."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    allowed = set(hosts_from_servers(list(cfg.get("servers") or [])))
+    if not allowed:
+        return JSONResponse({"ok": False, "error": "список servers пуст"}, status_code=400)
+    out = server_cfg_db.replace_host_group_members(cfg, name, body.hosts, allowed_hosts=allowed)
+    if not out.get("ok"):
+        code = 404 if out.get("error_code") == "host_group_not_found" else 400
+        return JSONResponse(out, status_code=code)
+    return out
 
 
 @app.get("/servers/config/templates", tags=["servers"])
@@ -1020,8 +1131,28 @@ def servers_configure(body: ServersConfigureBody):
         )
     try:
         tn = (body.template_name or "").strip() or None
-        out = run_configure(cfg, body.hosts, tn, body.dry_run, body.restart)
-        if out.get("error_code") == "host_not_in_servers":
+        hg = (body.host_group or "").strip() or None
+        hga = list(body.host_groups_any) if body.host_groups_any else None
+        out = run_configure(
+            cfg,
+            body.hosts,
+            tn,
+            body.dry_run,
+            body.restart,
+            host_group=hg,
+            host_groups_any=hga,
+        )
+        ec = out.get("error_code")
+        if ec in (
+            "host_not_in_servers",
+            "configure_hosts_and_group_mutual",
+            "configure_host_group_exclusive",
+            "configure_host_group_empty",
+            "configure_host_group_not_in_servers",
+            "configure_host_group_no_bindings",
+            "configure_host_groups_any_empty",
+            "configure_host_groups_union_missing",
+        ):
             return JSONResponse(out, status_code=400)
         code = 200 if out.get("ok") else 500
         return JSONResponse(out, status_code=code)

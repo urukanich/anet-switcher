@@ -35,6 +35,38 @@ log = logging.getLogger("anet-switcher.bootstrap")
 IfPresent = Literal["fail", "skip", "reinstall"]
 
 
+def _audit_bootstrap_run(
+    cfg: dict,
+    hosts: list[str],
+    version: str,
+    anet_listen: str,
+    dry_run: bool,
+    write_client_toml: bool,
+    out: dict[str, Any],
+) -> None:
+    try:
+        import server_config_db as sdb
+
+        sdb.append_audit_log(
+            cfg,
+            "bootstrap",
+            bool(out.get("ok")),
+            {
+                "hosts": list(hosts),
+                "version": version,
+                "anet_listen": anet_listen,
+                "dry_run": dry_run,
+                "write_client_toml": write_client_toml,
+                "tag": out.get("tag"),
+                "error": out.get("error"),
+                "error_code": out.get("error_code"),
+                "results_count": len(out.get("results") or []),
+            },
+        )
+    except Exception as e:
+        log.warning("audit bootstrap: %s", e)
+
+
 def _render_placeholders(template: str, mapping: dict[str, str]) -> str:
     out = template
     for k, v in mapping.items():
@@ -324,6 +356,8 @@ def bootstrap_one_host(
                 dry_run=False,
                 restart=False,
                 require_hosts_in_servers=False,
+                host_group=None,
+                host_groups_any=None,
             )
             if not conf.get("ok"):
                 row0 = (conf.get("results") or [{}])[0]
@@ -436,29 +470,35 @@ def run_bootstrap(
     hosts: список SSH-хостов (IP или DNS), не обязательно из servers.
     """
     if write_client_toml and len(hosts) != 1:
-        return {
+        o = {
             "ok": False,
             "error": "write_client_toml допустим только при ровно одном хосте в запросе",
             "tag": None,
             "results": [],
         }
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o
     if (bootstrap_server_template_name or bootstrap_client_template_name) and len(hosts) != 1:
-        return {
+        o = {
             "ok": False,
             "error": "bootstrap_server_template_name / bootstrap_client_template_name только при одном хосте в запросе",
             "tag": None,
             "results": [],
         }
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o
     servers = list(cfg.get("servers") or [])
     for h in hosts:
         if not _bootstrap_host_allowlisted(cfg, h, servers):
-            return {
+            o = {
                 "ok": False,
                 "error": f"хост {h!r} не в anet_server_bootstrap_host_allowlist и не в servers",
                 "error_code": "host_not_allowlisted",
                 "tag": None,
                 "results": [],
             }
+            _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+            return o
 
     repo = (cfg.get("anet_github_repo") or "ZeroTworu/anet").strip()
     api_timeout = float(max(5, cfg.get("github_api_timeout_sec", 30)))
@@ -467,16 +507,22 @@ def run_bootstrap(
 
     release, err = fetch_github_release_json(repo, version, token, api_timeout)
     if err or not release:
-        return {"ok": False, "error": err or "нет данных релиза", "tag": None, "results": []}
+        o = {"ok": False, "error": err or "нет данных релиза", "tag": None, "results": []}
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o
 
     tag_name = (release.get("tag_name") or "").strip()
     if not tag_name:
-        return {"ok": False, "error": "пустой tag_name в релизе", "tag": None, "results": []}
+        o = {"ok": False, "error": "пустой tag_name в релизе", "tag": None, "results": []}
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o
     ver_flat = normalize_tag(tag_name)
     srv_name = f"server_{ver_flat}.zip"
     url = asset_browser_url(release, srv_name)
     if not url:
-        return {"ok": False, "error": f"нет asset {srv_name!r} в релизе", "tag": tag_name, "results": []}
+        o = {"ok": False, "error": f"нет asset {srv_name!r} в релизе", "tag": tag_name, "results": []}
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o
 
     bin_remote_name = (cfg.get("anet_server_binary_name") or "anet-server").strip()
     arch = detect_linux_zip_arch(cfg)
@@ -511,7 +557,10 @@ def run_bootstrap(
             out = {"ok": overall, "tag": tag_name, "results": results, "arch_zip": arch}
             if not dry_run and any(bool(r.get("ok")) and not r.get("skipped") for r in results):
                 invalidate_github_release_cache()
+            _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, out)
             return out
     except Exception as e:
         log.exception("run_bootstrap: %s", e)
-        return {"ok": False, "error": str(e), "tag": None, "results": []}
+        o = {"ok": False, "error": str(e), "tag": None, "results": []}
+        _audit_bootstrap_run(cfg, hosts, version, anet_listen, dry_run, write_client_toml, o)
+        return o

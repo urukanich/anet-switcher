@@ -18,6 +18,57 @@ from server_bootstrap import render_placeholders
 
 log = logging.getLogger("anet-switcher.configure")
 
+_BACKUP_SUFFIX = ".anet-switcher-prev"
+
+
+def _validate_rendered_server_toml(text: str) -> None:
+    """Проверка синтаксиса TOML перед SFTP (tomllib / tomli)."""
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib  # type: ignore[no-redef]
+    try:
+        tomllib.loads(text)
+    except Exception as e:
+        raise ValueError(f"невалидный TOML после подстановок плейсхолдеров: {e}") from e
+
+
+def _audit_configure(
+    cfg: dict,
+    *,
+    ok: bool,
+    dry_run: bool,
+    restart: bool,
+    template_name: str | None,
+    hosts_param: list[str] | None,
+    host_group: str | None,
+    host_groups_any: list[str] | None,
+    target_hosts: list[str] | None,
+    results: list[dict[str, Any]] | None,
+    error: str | None = None,
+    error_code: str | None = None,
+) -> None:
+    try:
+        db.append_audit_log(
+            cfg,
+            "configure",
+            ok,
+            {
+                "dry_run": dry_run,
+                "restart": restart,
+                "template_name": template_name,
+                "hosts_param": hosts_param,
+                "host_group": (host_group or "").strip() or None,
+                "host_groups_any": host_groups_any,
+                "target_hosts": target_hosts,
+                "results": results,
+                "error": error,
+                "error_code": error_code,
+            },
+        )
+    except Exception as e:
+        log.warning("audit configure: %s", e)
+
 
 def _parse_overrides(raw: str | None) -> dict[str, Any]:
     if not raw or not str(raw).strip():
@@ -47,30 +98,252 @@ def run_configure(
     dry_run: bool,
     restart: bool,
     require_hosts_in_servers: bool = True,
+    host_group: str | None = None,
+    host_groups_any: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     hosts: None — все хосты из привязок в БД; иначе подмножество (должны быть в servers и в bindings или template_name задан).
+    host_group: непустое имя группы из SQLite — только вместе с hosts=None; с явным списком hosts не сочетается.
+    host_groups_any: несколько имён групп — объединение участников; только с hosts=None; не вместе с host_group.
     template_name: для всех хостов этого запуска взять этот шаблон вместо привязки.
     require_hosts_in_servers: для POST /servers/configure — True; внутренний вызов из bootstrap — False, если нода ещё не в servers.
     """
     from remote_ssh import hosts_from_servers
 
+    hg = (host_group or "").strip()
+    hg_audit = hg or None
+    hga = sorted({(x or "").strip() for x in (host_groups_any or []) if x and str(x).strip()})
+    hga_audit = hga if hga else None
     allowed = hosts_from_servers(list(cfg.get("servers") or []))
     if require_hosts_in_servers and not allowed:
+        _audit_configure(
+            cfg,
+            ok=False,
+            dry_run=dry_run,
+            restart=restart,
+            template_name=template_name,
+            hosts_param=hosts,
+            host_group=hg_audit,
+            host_groups_any=hga_audit,
+            target_hosts=None,
+            results=[],
+            error="список servers пуст",
+        )
         return {"ok": False, "error": "список servers пуст", "results": []}
 
-    if hosts is None:
+    if hosts is not None and (hg or hga):
+        _audit_configure(
+            cfg,
+            ok=False,
+            dry_run=dry_run,
+            restart=restart,
+            template_name=template_name,
+            hosts_param=hosts,
+            host_group=hg_audit,
+            host_groups_any=hga_audit,
+            target_hosts=None,
+            results=[],
+            error="задайте либо hosts, либо host_group / host_groups_any, не оба",
+            error_code="configure_hosts_and_group_mutual",
+        )
+        return {
+            "ok": False,
+            "error": "задайте либо hosts, либо host_group / host_groups_any, не оба",
+            "error_code": "configure_hosts_and_group_mutual",
+            "results": [],
+        }
+
+    if hg and hga:
+        _audit_configure(
+            cfg,
+            ok=False,
+            dry_run=dry_run,
+            restart=restart,
+            template_name=template_name,
+            hosts_param=None,
+            host_group=hg_audit,
+            host_groups_any=hga_audit,
+            target_hosts=None,
+            results=[],
+            error="задайте либо host_group, либо host_groups_any, не оба",
+            error_code="configure_host_group_exclusive",
+        )
+        return {
+            "ok": False,
+            "error": "задайте либо host_group, либо host_groups_any, не оба",
+            "error_code": "configure_host_group_exclusive",
+            "results": [],
+        }
+
+    def _targets_from_group_members(
+        members: list[str],
+        *,
+        label: str,
+        empty_members_error: str | None = None,
+    ) -> dict[str, Any]:
+        if not members:
+            msg = empty_members_error or f"нет участников в группе (группах): {label!r}"
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=None,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=None,
+                results=[],
+                error=msg,
+                error_code="configure_host_group_empty",
+            )
+            return {"ok": False, "error": msg, "error_code": "configure_host_group_empty", "results": []}
+        members_allowed = [h for h in members if h in allowed]
+        if require_hosts_in_servers and not members_allowed:
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=None,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=members,
+                results=[],
+                error="ни один участник группы не входит в servers",
+                error_code="configure_host_group_not_in_servers",
+            )
+            return {
+                "ok": False,
+                "error": "ни один участник группы не входит в servers",
+                "error_code": "configure_host_group_not_in_servers",
+                "results": [],
+            }
+        if template_name and str(template_name).strip():
+            th = members_allowed
+        else:
+            wb = set(db.hosts_with_bindings(cfg))
+            th = [h for h in members_allowed if h in wb]
+        if not th:
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=None,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=members_allowed,
+                results=[],
+                error="нет пересечения группы с привязками; задайте template_name или добавьте привязки",
+                error_code="configure_host_group_no_bindings",
+            )
+            return {
+                "ok": False,
+                "error": "нет пересечения группы с привязками; задайте template_name или добавьте привязки",
+                "error_code": "configure_host_group_no_bindings",
+                "results": [],
+            }
+        return {"ok": True, "hosts": th}
+
+    if hga:
+        ures = db.resolve_host_groups_union(cfg, hga)
+        if not ures.get("ok"):
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=None,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=None,
+                results=[],
+                error=str(ures.get("error") or "ошибка объединения групп"),
+                error_code=str(ures.get("error_code") or "configure_host_groups_union_missing"),
+            )
+            return {
+                "ok": False,
+                "error": ures.get("error"),
+                "error_code": ures.get("error_code"),
+                "results": [],
+                "missing_groups": ures.get("missing_groups"),
+            }
+        members = list(ures.get("hosts") or [])
+        label = ",".join(hga)
+        tr = _targets_from_group_members(
+            members,
+            label=label,
+            empty_members_error="объединение выбранных групп не содержит ни одного хоста",
+        )
+        if not tr["ok"]:
+            return tr
+        target_hosts = tr["hosts"]
+    elif hg:
+        members = db.get_host_group_member_hosts(cfg, hg)
+        tr = _targets_from_group_members(
+            members,
+            label=hg,
+            empty_members_error=f"группа не найдена или без участников: {hg!r}",
+        )
+        if not tr["ok"]:
+            return tr
+        target_hosts = tr["hosts"]
+    elif hosts is None:
         target_hosts = db.hosts_with_bindings(cfg)
         if not target_hosts:
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=hosts,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=None,
+                results=[],
+                error="нет привязок в БД (задайте hosts или POST .../bindings)",
+            )
             return {"ok": False, "error": "нет привязок в БД (задайте hosts или POST .../bindings)", "results": []}
     else:
         target_hosts = [h.strip() for h in hosts if h and str(h).strip()]
         if not target_hosts:
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=hosts,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=[],
+                results=[],
+                error="список hosts пуст",
+            )
             return {"ok": False, "error": "список hosts пуст", "results": []}
 
     if require_hosts_in_servers:
         bad = [h for h in target_hosts if h not in allowed]
         if bad:
+            _audit_configure(
+                cfg,
+                ok=False,
+                dry_run=dry_run,
+                restart=restart,
+                template_name=template_name,
+                hosts_param=hosts,
+                host_group=hg_audit,
+                host_groups_any=hga_audit,
+                target_hosts=target_hosts,
+                results=[],
+                error=f"хост не из конфига servers: {bad}",
+                error_code="host_not_in_servers",
+            )
             return {
                 "ok": False,
                 "error": f"хост не из конфига servers: {bad}",
@@ -120,6 +393,13 @@ def run_configure(
             "server_toml_remote_path"
         ]
 
+        try:
+            _validate_rendered_server_toml(text)
+        except ValueError as e:
+            results.append({"host": host, "ok": False, "error": str(e)})
+            overall = False
+            continue
+
         if dry_run:
             preview = text if len(text) <= 6000 else text[:6000] + "\n… [обрезано]"
             results.append(
@@ -134,7 +414,25 @@ def run_configure(
             )
             continue
 
+        rt_q = shlex.quote(remote_toml)
+        prev_q = shlex.quote(remote_toml + _BACKUP_SUFFIX)
+        new_q = shlex.quote(remote_toml + ".new")
+        backup_cmd = f"if [ -f {rt_q} ]; then cp -a {rt_q} {prev_q}; else true; fi"
+
         try:
+            bc, _bout, berr = run_remote_command(host, ssh_port, user, key_path, backup_cmd, tmo)
+            if bc != 0:
+                results.append(
+                    {
+                        "host": host,
+                        "ok": False,
+                        "error": (berr or _bout or f"резервная копия перед выкладкой exit {bc}").strip(),
+                        "phase": "backup_before_configure",
+                    }
+                )
+                overall = False
+                continue
+
             with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
                 tf.write(text)
                 lpath = Path(tf.name)
@@ -157,7 +455,7 @@ def run_configure(
                 ssh_port,
                 user,
                 key_path,
-                f"mv -f {shlex.quote(remote_toml + '.new')} {shlex.quote(remote_toml)}",
+                f"mv -f {new_q} {rt_q}",
                 tmo,
             )
         except Exception as e:
@@ -167,6 +465,7 @@ def run_configure(
             continue
 
         if code != 0:
+            run_remote_command(host, ssh_port, user, key_path, f"rm -f {new_q}", tmo)
             results.append(
                 {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
             )
@@ -176,12 +475,23 @@ def run_configure(
         if restart:
             code, out, err = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", tmo)
             if code != 0:
+                rb_cmd = f"if [ -f {prev_q} ]; then cp -a {prev_q} {rt_q}; else false; fi"
+                rc_rb, _o_rb, e_rb = run_remote_command(host, ssh_port, user, key_path, rb_cmd, tmo)
+                rolled = rc_rb == 0
+                rc2: int | None = None
+                e2 = ""
+                if rolled:
+                    rc2, _o2, e2 = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", tmo)
                 results.append(
                     {
                         "host": host,
                         "ok": False,
                         "error": (err or out or f"restart exit {code}").strip(),
                         "server_toml_written": remote_toml,
+                        "rolled_back_file": rolled,
+                        "rollback_message": (e_rb or "").strip() if not rolled else None,
+                        "restart_after_rollback_exit_code": rc2,
+                        "restart_after_rollback_stderr": (e2 or "").strip() if rolled else None,
                     }
                 )
                 overall = False
@@ -189,6 +499,18 @@ def run_configure(
 
         results.append({"host": host, "ok": True, "server_toml": remote_toml, "restarted": restart})
 
+    _audit_configure(
+        cfg,
+        ok=overall,
+        dry_run=dry_run,
+        restart=restart,
+        template_name=template_name,
+        hosts_param=hosts,
+        host_group=hg_audit,
+        host_groups_any=hga_audit,
+        target_hosts=target_hosts,
+        results=results,
+    )
     return {"ok": overall, "results": results}
 
 
@@ -202,26 +524,61 @@ def apply_client_template(
     """
     Взять тело из client_templates по имени, записать в client_toml_path, опционально restart anet_service_name.
     """
+
+    def _audit_apply(out: dict[str, Any]) -> None:
+        try:
+            db.append_audit_log(
+                cfg,
+                "apply_client",
+                bool(out.get("ok")),
+                {
+                    "template_name": out.get("template_name"),
+                    "dry_run": dry_run,
+                    "restart_requested": restart,
+                    "restarted": out.get("restarted"),
+                    "error": out.get("error"),
+                    "error_code": out.get("error_code"),
+                    "client_toml_path": out.get("client_toml_path"),
+                },
+            )
+        except Exception as e:
+            log.warning("audit apply_client: %s", e)
+
     name = (template_name or "").strip()
     if not name:
-        return {"ok": False, "error": "пустой template_name"}
+        o: dict[str, Any] = {"ok": False, "error": "пустой template_name"}
+        _audit_apply(o)
+        return o
     t = db.get_client_template(cfg, name)
     if not t:
-        return {
+        o = {
             "ok": False,
             "error": f"шаблон клиента не найден: {name!r}",
             "error_code": "client_template_not_found",
+            "template_name": name,
         }
+        _audit_apply(o)
+        return o
     body = t.get("body")
     if body is None or not str(body).strip():
-        return {"ok": False, "error": "пустой body в шаблоне", "template_name": name}
+        o = {"ok": False, "error": "пустой body в шаблоне", "template_name": name}
+        _audit_apply(o)
+        return o
     text = str(body)
+    try:
+        _validate_rendered_server_toml(text)
+    except ValueError as e:
+        o = {"ok": False, "error": str(e), "template_name": name}
+        _audit_apply(o)
+        return o
     ct_path = Path((cfg.get("client_toml_path") or "")).expanduser()
     if not str(ct_path):
-        return {"ok": False, "error": "не задан client_toml_path в конфиге"}
+        o = {"ok": False, "error": "не задан client_toml_path в конфиге", "template_name": name}
+        _audit_apply(o)
+        return o
     if dry_run:
         preview = text if len(text) <= 6000 else text[:6000] + "\n… [обрезано]"
-        return {
+        o = {
             "ok": True,
             "dry_run": True,
             "template_name": name,
@@ -229,38 +586,48 @@ def apply_client_template(
             "rendered_preview": preview,
             "rendered_bytes": len(text.encode("utf-8")),
         }
+        _audit_apply(o)
+        return o
     try:
         ct_path.parent.mkdir(parents=True, exist_ok=True)
         ct_path.write_text(text, encoding="utf-8")
     except OSError as e:
         log.warning("apply_client_template write %s: %s", ct_path, e)
-        return {"ok": False, "error": str(e), "client_toml_path": str(ct_path), "template_name": name}
+        o = {"ok": False, "error": str(e), "client_toml_path": str(ct_path), "template_name": name}
+        _audit_apply(o)
+        return o
     if not restart:
-        return {
+        o = {
             "ok": True,
             "template_name": name,
             "client_toml_path": str(ct_path),
             "restarted": False,
         }
+        _audit_apply(o)
+        return o
     from checker import restart_anet_client
 
     svc = (cfg.get("anet_service_name") or "anet-client").strip()
     ok, msg = restart_anet_client(svc)
     if not ok:
-        return {
+        o = {
             "ok": False,
             "error": f"файл записан, но restart не удался: {msg}",
             "client_toml_path": str(ct_path),
             "template_name": name,
             "restarted": False,
         }
-    return {
+        _audit_apply(o)
+        return o
+    o = {
         "ok": True,
         "template_name": name,
         "client_toml_path": str(ct_path),
         "restarted": True,
         "restart_message": msg,
     }
+    _audit_apply(o)
+    return o
 
 
 def config_status(cfg: dict) -> dict[str, Any]:
@@ -279,11 +646,13 @@ def config_status(cfg: dict) -> dict[str, Any]:
             ).fetchone()
             upstream_client = str(row_c["value"]) if row_c else ANET_UPSTREAM_CLIENT_TOML_REF
             nc = conn.execute("SELECT COUNT(*) AS c FROM client_templates").fetchone()["c"]
+            ng = conn.execute("SELECT COUNT(*) AS c FROM server_host_groups").fetchone()["c"]
         return {
             "ok": True,
             "db_path": (cfg.get("anet_server_config_db") or "").strip(),
             "templates": int(nt),
             "client_templates": int(nc),
+            "host_groups": int(ng),
             "bindings": int(nb),
             "anet_upstream_server_toml_ref": upstream_ref,
             "anet_upstream_client_toml_ref": upstream_client,

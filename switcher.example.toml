@@ -36,7 +36,7 @@ egress_check_timeout_sec = 10
 # speed_include_server_tcp_rtt = false
 # speed_tcp_connect_timeout_sec = 2.0
 
-# Порт SSH для проверки в GET /servers/status (только баннер SSH-)
+# Порт SSH для проверки в GET /servers/status и GET /servers/observability (только баннер SSH-)
 ssh_port = 22
 
 # --- Удалённое управление ANet-серверами по SSH (POST /servers/... stop|start|restart|exec) ---
@@ -109,6 +109,8 @@ github_download_timeout_sec = 300
 # --- Централизованный server.toml по SQLite (GET/POST/DELETE /servers/config/*, POST /servers/configure) ---
 # Источник правды — БД: bootstrap пишет готовый server.toml в server_templates и заливает через configure; импорт — POST .../import/server|client
 # client.toml в БД — CRUD .../client-templates; запись на диск свитчера и restart anet-client — POST /servers/config/apply-client
+# Журнал configure / bootstrap / apply-client — GET /servers/config/audit (таблица apply_audit в той же SQLite)
+# Группы хостов для POST /servers/configure (host_group): GET/POST/DELETE /servers/config/host-groups, PUT .../members
 # anet_server_configure_enabled = false
 # Путь к БД; по умолчанию — рядом с state_persistence_path: anet-server-config.sqlite
 # anet_server_config_db = "/var/lib/anet-switcher/anet-server-config.sqlite"
@@ -117,6 +119,15 @@ github_download_timeout_sec = 300
 # Пустая строка state_persistence_path = "" — отключить; иначе путь по умолчанию: <каталог switcher.toml>/anet-switcher-state.json
 # state_persistence_path = "/var/lib/anet-switcher/state.json"
 # state_switch_history_max = 0   # сколько последних записей {at, from, to} хранить; 0 = только счётчик и время
+
+# --- Тяжёлый замер полосы по SSH (GET /servers/observability?include_bandwidth=true) ---
+# Нужны remote_management_enabled и ключ SSH; на ноде выполняется фиксированный dd нулей в stdout.
+# observability_bandwidth_probe_enabled = false
+# observability_bandwidth_probe_megabytes = 4
+# observability_bandwidth_ssh_timeout_sec = 120
+
+# Лимит POST в минуту на IP (скользящее окно 60 с); 0 = выкл. Переменная окружения: ANET_POST_RATE_LIMIT
+# api_post_rate_limit_per_minute = 0
 
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"
