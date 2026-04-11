@@ -1,0 +1,34 @@
+# Пример server.toml под anet-server из репозитория ANet (ветка master на момент сверки со свитчером).
+# Актуальная схема полей: https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs
+#
+# В bootstrap/configure свитчера тот же текст используется как встроенный шаблон с плейсхолдерами {quic_bind_to} и т.д.
+# Минимальный путь-ключи (configure). Bootstrap по умолчанию — anet_bootstrap_server_template.default_server_toml_bootstrap_template() (PEM в TOML).
+
+[network]
+mask = "255.255.255.0"
+net = "10.0.0.0"
+gateway = "10.0.0.1"
+self_ip = "10.0.0.2"
+if_name = "anet-server"
+mtu = 1400
+
+[server]
+quic_bind_to = "0.0.0.0:8443"
+ssh_bind_to = "0.0.0.0:822"
+vnc_bind_to = "0.0.0.0:5900"
+ssh_host_key = "/etc/ssh/ssh_host_rsa_key"
+
+[crypto]
+quic_cert = "/root/server/quic.cert"
+quic_key = "/root/server/quic.key"
+server_signing_key = "/root/server/server_signing.key"
+
+[authentication]
+allowed_clients = []
+auth_servers = []
+auth_server_token = "CHANGE_ME"
+
+[stealth]
+min_jitter_ns = 0
+max_jitter_ns = 0
+padding_step = 0

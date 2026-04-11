@@ -5,25 +5,31 @@ ANet Switcher — сервис переключения клиента ANet пр
 """
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 import threading
 import time
 from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Query
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 from pydantic import BaseModel, Field
 
 from client_stats import build_client_stats_report
+from api_auth import check_http_api_auth, validate_api_auth_config
 from config import load_config
 from speed_metrics import build_speed_report, reset_speed_baseline
+from observability import collect_servers_status
 from checker import (
     check_anet_reachable,
     check_ssh_banner,
     get_egress_ip,
     get_server_ip,
+    local_anet_client_install_report,
     read_client_toml,
     set_client_toml_address,
     restart_anet_client,
@@ -39,6 +45,10 @@ from remote_ssh import (
 )
 from state_persist import load_persistent_state, save_persistent_state
 from updates import build_updates_report
+import server_config_db as server_cfg_db
+from config_import import import_client_toml_from_path, import_server_toml_from_host
+from server_bootstrap import run_bootstrap
+from server_configure import apply_client_template, config_status, run_configure
 from updates_apply import (
     get_apply_status,
     release_apply_slot,
@@ -46,6 +56,8 @@ from updates_apply import (
     try_begin_background_apply,
     try_reserve_apply_slot,
 )
+from rate_limit import check_post_rate_limit
+from bandwidth_ssh import attach_bandwidth_to_server_rows
 
 logging.basicConfig(
     level=logging.INFO,
@@ -90,6 +102,7 @@ def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
+    validate_api_auth_config(cfg)
     _hydrate_state_from_disk(cfg)
     if cfg.get("servers"):
         t = threading.Thread(target=_run_check_loop, daemon=True)
@@ -111,11 +124,30 @@ app = FastAPI(
         {"name": "updates", "description": "Сравнение тегов с GitHub и применение релизов"},
         {
             "name": "servers",
-            "description": "Проверка и управление удалёнными ANet-серверами по SSH (нужен remote_management_enabled)",
+            "description": "Проверка и управление удалёнными ANet-серверами по SSH (remote_management_enabled); "
+            "bootstrap — первичная установка (anet_server_bootstrap_enabled); SQLite: шаблоны, группы хостов, audit",
         },
         {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
     ],
 )
+
+
+@app.middleware("http")
+async def _api_auth_middleware(request: Request, call_next):
+    resp = check_http_api_auth(request, load_config())
+    if resp is not None:
+        return resp
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _post_rate_limit_middleware(request: Request, call_next):
+    """Регистрируется после auth → выполняется первым на входящем запросе (лимит POST до проверки токена)."""
+    rl = check_post_rate_limit(request, load_config())
+    if rl is not None:
+        return rl
+    return await call_next(request)
+
 
 # Состояние (заполняется фоновым потоком)
 _state = {
@@ -157,6 +189,145 @@ class UpdatesApplyBody(BaseModel):
     )
 
 
+class ConfigTemplateBody(BaseModel):
+    name: str = Field(..., description="Уникальное имя шаблона")
+    body: str = Field("", description="Текст server.toml с плейсхолдерами {ssh_host}, {anet_listen}, …")
+
+
+class ClientConfigTemplateBody(BaseModel):
+    name: str = Field(..., description="Уникальное имя шаблона client.toml")
+    body: str = Field("", description="Полный текст client.toml")
+
+
+class ImportServerTomlBody(BaseModel):
+    host: str = Field(..., description="Хост из servers (SSH)")
+    template_name: str | None = Field(
+        None,
+        description="Имя записи в server_templates; по умолчанию imported-server-<host>",
+    )
+    remote_path: str | None = Field(
+        None,
+        description="Путь к server.toml на ноде; по умолчанию anet_server_install_dir + имя toml из конфига",
+    )
+
+
+class ImportClientTomlBody(BaseModel):
+    template_name: str | None = Field(None, description="Имя в client_templates; по умолчанию imported-client")
+    path: str | None = Field(None, description="Локальный файл; по умолчанию client_toml_path из конфига")
+
+
+class ConfigBindingBody(BaseModel):
+    host: str
+    template_name: str
+    overrides: dict | str | None = Field(
+        None,
+        description="JSON-объект: anet_listen, install_dir, placeholders: {ключ: значение}",
+    )
+
+
+class ServersConfigureBody(BaseModel):
+    hosts: list[str] | None = Field(
+        None,
+        description="null — все хосты из привязок; список — подмножество servers. Не задавать вместе с host_group / host_groups_any",
+    )
+    host_group: str | None = Field(
+        None,
+        description="Имя группы из GET /servers/config/host-groups; только с hosts=null. Хосты группы ∩ servers; без template_name — только с привязкой в БД",
+    )
+    host_groups_any: list[str] | None = Field(
+        None,
+        description="Несколько имён групп — объединение участников (теги); только с hosts=null; не вместе с host_group",
+    )
+    template_name: str | None = Field(None, description="На этот запуск подставить другой шаблон (тело из БД)")
+    dry_run: bool = Field(False, description="true: не SFTP, только rendered_preview")
+    restart: bool = Field(True, description="После заливки server.toml — systemctl restart сервиса сервера")
+
+
+class HostGroupCreateBody(BaseModel):
+    name: str = Field(..., description="Уникальное имя группы SSH-хостов")
+
+
+class HostGroupMembersPutBody(BaseModel):
+    hosts: list[str] = Field(
+        default_factory=list,
+        description="Полный список хостов (IP/DNS как в servers); пустой список очищает группу. Каждый хост ∈ servers",
+    )
+
+
+class ClientApplyBody(BaseModel):
+    template_name: str = Field(..., description="Имя записи в client_templates (см. POST /servers/config/client-templates)")
+    dry_run: bool = Field(False, description="true: только превью, без записи на диск")
+    restart: bool = Field(
+        True,
+        description="После записи client.toml — systemctl restart anet_service_name на машине свитчера",
+    )
+
+
+class ServerBootstrapBody(BaseModel):
+    host: str | None = Field(None, description="Один SSH-хост (IP или DNS)")
+    hosts: list[str] | None = Field(None, description="Несколько хостов; можно вместе с host")
+    version: str = Field("latest", description="latest или тег релиза (тот же zip server_* что у apply)")
+    anet_listen: str = Field(
+        "0.0.0.0:8443",
+        description="Строка listen для server.toml и подсказки host:port для servers",
+    )
+    if_present: Literal["fail", "skip", "reinstall"] = Field(
+        "fail",
+        description="fail: 409 если уже есть бинарь/unit; skip: пропустить; reinstall: stop и перезапись",
+    )
+    dry_run: bool = Field(False, description="true: только проверки и метаданные, без SFTP/systemctl")
+    write_client_toml: bool = Field(
+        False,
+        description="После успешного bootstrap записать client.toml на хост свитчера (только при одном хосте в запросе)",
+    )
+    client_address: str | None = Field(
+        None,
+        description="address в [main] клиента; по умолчанию host из SSH + порт из anet_listen",
+    )
+    bootstrap_server_template_name: str | None = Field(
+        None,
+        description="Имя записи в server_templates (только один host); иначе bootstrap-server-{хост}",
+    )
+    bootstrap_client_template_name: str | None = Field(
+        None,
+        description="Имя в client_templates при write_client_toml (только один host); иначе bootstrap-client-{хост}",
+    )
+
+
+class ServerBootstrapStackBody(BaseModel):
+    """Полный цикл: клиент на свитчере → ключ по паролю → servers в switcher.toml → bootstrap сервера."""
+
+    ssh_host: str = Field(..., description="IP или DNS удалённой ноды (тот же хост для SSH и anet-server)")
+    ssh_port: int = Field(22, ge=1, le=65535)
+    ssh_user: str = Field("root", description="Пользователь SSH для первого входа по паролю")
+    ssh_password: str | None = Field(
+        None,
+        description="Пароль для одноразовой установки pubkey (как ssh-copy-id); дальше — ключ из ssh_key_path",
+    )
+    anet_listen: str = Field("0.0.0.0:8443", description="Listen для server.toml на ноде")
+    servers_entry: str | None = Field(
+        None,
+        description="Строка для servers в switcher.toml (host:port VPN); иначе ssh_host + порт из anet_listen",
+    )
+    version: str = Field("latest", description="Тег релиза ANet для клиента и server zip")
+    if_present: Literal["fail", "skip", "reinstall"] = Field("fail")
+    dry_run: bool = Field(False, description="Без записей: план и local_anet_client")
+    install_local_client: bool = Field(
+        True,
+        description="Скачать и поставить anet-client на машину свитчера, если нет бинарника/ключей",
+    )
+    force_local_client_reinstall: bool = Field(False, description="Переустановить клиент даже если уже есть")
+    install_pubkey_with_password: bool = Field(
+        True,
+        description="Добавить ssh_key_path.pub в authorized_keys на ноде (нужен ssh_password)",
+    )
+    append_servers_entry: bool = Field(True, description="Добавить servers_entry в switcher.toml")
+    write_client_toml: bool = Field(True, description="Записать client.toml и при наличии БД — client_templates")
+    client_address: str | None = Field(None, description="[main].address; иначе servers_entry или host:port")
+    bootstrap_server_template_name: str | None = None
+    bootstrap_client_template_name: str | None = None
+
+
 def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
     if not cfg.get("remote_management_enabled"):
         return JSONResponse(
@@ -167,6 +338,45 @@ def _require_remote_mgmt(cfg: dict) -> JSONResponse | None:
             status_code=403,
         )
     return None
+
+
+def _require_bootstrap_enabled(cfg: dict) -> JSONResponse | None:
+    if not cfg.get("anet_server_bootstrap_enabled"):
+        return JSONResponse(
+            {"ok": False, "error": "anet_server_bootstrap_enabled=false"},
+            status_code=403,
+        )
+    return None
+
+
+def _require_bootstrap_credentials_enabled(cfg: dict) -> JSONResponse | None:
+    if not cfg.get("anet_bootstrap_credentials_enabled"):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "anet_bootstrap_credentials_enabled=false (включите в switcher.toml или ANET_BOOTSTRAP_CREDENTIALS=1)",
+            },
+            status_code=403,
+        )
+    return None
+
+
+def _require_configure_enabled(cfg: dict) -> JSONResponse | None:
+    if not cfg.get("anet_server_configure_enabled"):
+        return JSONResponse(
+            {"ok": False, "error": "anet_server_configure_enabled=false"},
+            status_code=403,
+        )
+    return None
+
+
+def _binding_overrides_json(overrides: dict | str | None) -> str | None:
+    if overrides is None:
+        return None
+    if isinstance(overrides, dict):
+        return json.dumps(overrides, ensure_ascii=False)
+    s = str(overrides).strip()
+    return s or None
 
 
 def _resolve_target_hosts(cfg: dict, requested: list[str] | None) -> tuple[list[str] | None, JSONResponse | None]:
@@ -336,12 +546,17 @@ def metrics_speed():
 
 
 @app.get("/updates/check", tags=["updates"])
-def updates_check():
+def updates_check(
+    include_diagnostics: bool = Query(
+        False,
+        description="Добавить объект diagnostics: кэш GitHub, разбор semver тегов, время SSH cat по нодам, метаданные файла тега клиента",
+    ),
+):
     """
     Сравнение тега из файла рядом с бинарником (клиент на этой машине, серверы по SSH)
     с последним релизом на GitHub. Нет файла или пустой файл — считается, что обновление нужно.
     """
-    return build_updates_report(load_config())
+    return build_updates_report(load_config(), diagnostics=include_diagnostics)
 
 
 @app.post("/updates/apply", tags=["updates"])
@@ -422,41 +637,527 @@ def updates_apply_status():
 
 
 @app.get("/servers/status", tags=["servers"])
-def servers_status():
+def servers_status(
+    include_diagnostics: bool = Query(
+        False,
+        description="Добавить по нодам diagnostics (хост, порты, A-запись, превью SSH-баннера) и общий блок diagnostics",
+    ),
+    include_icmp: bool = Query(
+        False,
+        description="Добавить по нодам icmp: один системный ping до хоста (без ANet); по умолчанию выкл.",
+    ),
+):
     """
     Статус всех серверов из конфига: ANet (handshake) и SSH (баннер).
     Для каждого сервера возвращаются ok/message и время проверки в мс.
     """
     cfg = load_config()
-    servers = list(cfg.get("servers") or [])
-    client_toml = Path(cfg["client_toml_path"])
-    ssh_port = int(cfg.get("ssh_port", 22))
-    result = []
-    _, keys = read_client_toml(client_toml)
+    return collect_servers_status(
+        cfg,
+        include_diagnostics=include_diagnostics,
+        include_icmp=include_icmp,
+    )
 
-    for address in servers:
-        address = (address or "").strip()
-        if not address:
-            continue
-        host, anet_port = parse_address(address)
 
-        # ANet
-        t0 = time.perf_counter()
-        anet_ok, anet_msg = check_anet_reachable(host, anet_port, keys) if keys else (False, "нет ключей")
-        anet_ms = int((time.perf_counter() - t0) * 1000)
+@app.get("/servers/observability", tags=["servers"])
+def servers_observability(
+    include_icmp: bool = Query(
+        True,
+        description="Включить ICMP (системный ping) по каждой ноде; можно выключить в средах без ping/ICMP",
+    ),
+    include_speed: bool = Query(
+        True,
+        description="Добавить объект speed как у GET /metrics/speed (туннель, опционально TCP RTT по конфигу)",
+    ),
+    include_diagnostics: bool = Query(
+        False,
+        description="Как у GET /servers/status?include_diagnostics=true",
+    ),
+    include_bandwidth: bool = Query(
+        False,
+        description="Тяжёлый замер полосы по SSH (dd нулей); нужен remote_management и observability_bandwidth_probe_enabled в конфиге",
+    ),
+):
+    """
+    Единый снимок наблюдаемости: статус нод (ANet, SSH, опционально ICMP) и при необходимости скорость туннеля.
+    Не требует изменений upstream ANet.
+    """
+    cfg = load_config()
+    out: dict = {
+        "ok": True,
+        "collected_at": time.time(),
+        **collect_servers_status(
+            cfg,
+            include_diagnostics=include_diagnostics,
+            include_icmp=include_icmp,
+        ),
+    }
+    if include_speed:
+        out["speed"] = build_speed_report(cfg)
+    else:
+        out["speed"] = None
+    if include_bandwidth:
+        attach_bandwidth_to_server_rows(cfg, out.get("servers") or [])
+    return out
 
-        # SSH (баннер)
-        t0 = time.perf_counter()
-        ssh_ok, ssh_msg = check_ssh_banner(host, ssh_port)
-        ssh_ms = int((time.perf_counter() - t0) * 1000)
 
-        result.append({
-            "server": address,
-            "anet": {"ok": anet_ok, "message": anet_msg, "ms": anet_ms},
-            "ssh": {"ok": ssh_ok, "message": ssh_msg, "ms": ssh_ms},
-        })
+@app.post("/servers/bootstrap", tags=["servers"])
+def servers_bootstrap(body: ServerBootstrapBody):
+    """
+    Первичная установка anet-server на «пустую» ноду: zip с GitHub, бинарник, anet.tag, server.toml (TLS на свитчере,
+    ключи как anet-keygen), systemd unit. Опционально write_client_toml + client_address.
+    Требует remote_management_enabled и anet_server_bootstrap_enabled; занимает тот же слот, что POST /updates/apply.
+    """
+    cfg = load_config()
+    be = _require_bootstrap_enabled(cfg)
+    if be:
+        return be
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
 
-    return {"servers": result}
+    targets: list[str] = []
+    if body.host and str(body.host).strip():
+        targets.append(str(body.host).strip())
+    if body.hosts:
+        for h in body.hosts:
+            hs = str(h).strip()
+            if hs and hs not in targets:
+                targets.append(hs)
+    if not targets:
+        return JSONResponse({"ok": False, "error": "укажите host и/или непустой hosts"}, status_code=400)
+
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "занят слот обновления (идёт POST /updates/apply или другой bootstrap)",
+            },
+            status_code=409,
+        )
+    try:
+        out = run_bootstrap(
+            cfg,
+            targets,
+            body.version.strip() or "latest",
+            (body.anet_listen or "0.0.0.0:8443").strip(),
+            body.if_present,
+            body.dry_run,
+            write_client_toml=bool(body.write_client_toml),
+            client_address=(str(body.client_address).strip() if body.client_address else None),
+            bootstrap_server_template_name=(
+                str(body.bootstrap_server_template_name).strip() if body.bootstrap_server_template_name else None
+            ),
+            bootstrap_client_template_name=(
+                str(body.bootstrap_client_template_name).strip() if body.bootstrap_client_template_name else None
+            ),
+        )
+        if not out.get("ok") and out.get("error") and not out.get("results"):
+            code = 400 if out.get("error_code") == "host_not_allowlisted" else 500
+            return JSONResponse(out, status_code=code)
+        if any(r.get("http_status") == 409 for r in (out.get("results") or [])):
+            return JSONResponse(out, status_code=409)
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.post("/servers/bootstrap/stack", tags=["servers"])
+def servers_bootstrap_stack(body: ServerBootstrapStackBody):
+    """
+    Полный bootstrap: при необходимости установить **anet-client** на машину свитчера, по паролю добавить **ssh**-ключ
+    на ноду, дописать **servers** в `switcher.toml`, затем обычный **POST /servers/bootstrap** для ноды.
+    Требует **anet_bootstrap_credentials_enabled**, **remote_management_enabled**, **anet_server_bootstrap_enabled**.
+    Пароль передавайте только по защищённому каналу (HTTPS / приватная сеть).
+    """
+    from server_bootstrap_workspace import run_bootstrap_stack
+
+    cfg = load_config()
+    ce = _require_bootstrap_credentials_enabled(cfg)
+    if ce:
+        return ce
+    be = _require_bootstrap_enabled(cfg)
+    if be:
+        return be
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "занят слот обновления (идёт POST /updates/apply или другой bootstrap)",
+            },
+            status_code=409,
+        )
+    try:
+        out = run_bootstrap_stack(
+            cfg,
+            ssh_host=str(body.ssh_host).strip(),
+            ssh_port=int(body.ssh_port),
+            ssh_user=str(body.ssh_user).strip(),
+            ssh_password=str(body.ssh_password).strip() if body.ssh_password else None,
+            anet_listen=(body.anet_listen or "0.0.0.0:8443").strip(),
+            servers_entry=(str(body.servers_entry).strip() if body.servers_entry else None),
+            version=body.version.strip() or "latest",
+            if_present=body.if_present,
+            dry_run=bool(body.dry_run),
+            install_local_client=bool(body.install_local_client),
+            force_local_client_reinstall=bool(body.force_local_client_reinstall),
+            install_pubkey_with_password=bool(body.install_pubkey_with_password),
+            append_servers_entry_flag=bool(body.append_servers_entry),
+            write_client_toml=bool(body.write_client_toml),
+            client_address=(str(body.client_address).strip() if body.client_address else None),
+            bootstrap_server_template_name=(
+                str(body.bootstrap_server_template_name).strip() if body.bootstrap_server_template_name else None
+            ),
+            bootstrap_client_template_name=(
+                str(body.bootstrap_client_template_name).strip() if body.bootstrap_client_template_name else None
+            ),
+            run_bootstrap_fn=run_bootstrap,
+        )
+        code = 200 if out.get("ok") else 500
+        if not out.get("ok"):
+            inner = out.get("bootstrap") or {}
+            if inner.get("error_code") == "host_not_allowlisted":
+                code = 400
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.get("/servers/config/status", tags=["servers"])
+def servers_config_get_status():
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    st = config_status(cfg)
+    if not st.get("ok"):
+        return JSONResponse(st, status_code=503)
+    return st
+
+
+@app.get("/servers/config/audit", tags=["servers"])
+def servers_config_audit(limit: int = Query(100, ge=1, le=500, description="Число последних записей журнала")):
+    """Журнал применений: **configure**, **bootstrap**, **apply_client** (SQLite **apply_audit**)."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return server_cfg_db.list_audit_log(cfg, limit)
+
+
+@app.get("/servers/config/host-groups", tags=["servers"])
+def servers_config_host_groups_list():
+    """Группы SSH-хостов для массового **POST /servers/configure** (**host_group**)."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return {"host_groups": server_cfg_db.list_host_groups(cfg)}
+
+
+@app.post("/servers/config/host-groups", tags=["servers"])
+def servers_config_host_groups_create(body: HostGroupCreateBody):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    try:
+        return server_cfg_db.create_host_group(cfg, str(body.name).strip())
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except sqlite3.IntegrityError:
+        return JSONResponse({"ok": False, "error": "группа с таким именем уже есть"}, status_code=409)
+
+
+@app.delete("/servers/config/host-groups/{name}", tags=["servers"])
+def servers_config_host_groups_delete(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    ok, err = server_cfg_db.delete_host_group(cfg, name)
+    if ok:
+        return {"ok": True, "deleted": name}
+    return JSONResponse({"ok": False, "error": err or "не найдена"}, status_code=404)
+
+
+@app.get("/servers/config/host-groups/{name}", tags=["servers"])
+def servers_config_host_groups_get(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    members = server_cfg_db.get_host_group_member_hosts(cfg, name)
+    groups = server_cfg_db.list_host_groups(cfg)
+    row = next((g for g in groups if g.get("name") == name), None)
+    if not row:
+        return JSONResponse({"ok": False, "error": "группа не найдена"}, status_code=404)
+    return {"ok": True, "name": name, "id": row.get("id"), "members": members}
+
+
+@app.put("/servers/config/host-groups/{name}/members", tags=["servers"])
+def servers_config_host_groups_put_members(name: str, body: HostGroupMembersPutBody):
+    """Полная замена списка хостов в группе; каждый хост должен быть в **servers** конфига."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    allowed = set(hosts_from_servers(list(cfg.get("servers") or [])))
+    if not allowed:
+        return JSONResponse({"ok": False, "error": "список servers пуст"}, status_code=400)
+    out = server_cfg_db.replace_host_group_members(cfg, name, body.hosts, allowed_hosts=allowed)
+    if not out.get("ok"):
+        code = 404 if out.get("error_code") == "host_group_not_found" else 400
+        return JSONResponse(out, status_code=code)
+    return out
+
+
+@app.get("/servers/config/templates", tags=["servers"])
+def servers_config_templates_list():
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return {"templates": server_cfg_db.list_templates(cfg)}
+
+
+@app.get("/servers/config/templates/{name}", tags=["servers"])
+def servers_config_templates_get(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    t = server_cfg_db.get_template(cfg, name)
+    if not t:
+        return JSONResponse({"ok": False, "error": "шаблон не найден"}, status_code=404)
+    return t
+
+
+@app.post("/servers/config/templates", tags=["servers"])
+def servers_config_templates_upsert(body: ConfigTemplateBody):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    try:
+        return server_cfg_db.upsert_template(cfg, body.name, body.body)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.delete("/servers/config/templates/{name}", tags=["servers"])
+def servers_config_templates_delete(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    ok, err = server_cfg_db.delete_template(cfg, name)
+    if ok:
+        return {"ok": True, "deleted": name}
+    if err == "шаблон не найден":
+        return JSONResponse({"ok": False, "error": err}, status_code=404)
+    return JSONResponse({"ok": False, "error": err or "ошибка"}, status_code=409)
+
+
+@app.get("/servers/config/bindings", tags=["servers"])
+def servers_config_bindings_list():
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return {"bindings": server_cfg_db.list_bindings(cfg)}
+
+
+@app.post("/servers/config/bindings", tags=["servers"])
+def servers_config_bindings_upsert(body: ConfigBindingBody):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    try:
+        server_cfg_db.upsert_binding(
+            cfg, body.host, body.template_name, _binding_overrides_json(body.overrides)
+        )
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return {"ok": True, "host": body.host}
+
+
+@app.delete("/servers/config/bindings/{host}", tags=["servers"])
+def servers_config_bindings_delete(host: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    if not server_cfg_db.delete_binding(cfg, host):
+        return JSONResponse({"ok": False, "error": "нет привязки"}, status_code=404)
+    return {"ok": True, "host": host}
+
+
+@app.post("/servers/config/import/server", tags=["servers"])
+def servers_config_import_server(body: ImportServerTomlBody):
+    """Пайплайн «из инфраструктуры»: прочитать server.toml с ноды по SSH и сохранить как шаблон в SQLite."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    out = import_server_toml_from_host(cfg, body.host, body.template_name, body.remote_path)
+    if not out.get("ok"):
+        code = 400 if out.get("error_code") == "host_not_in_servers" else 502
+        return JSONResponse(out, status_code=code)
+    return out
+
+
+@app.post("/servers/config/import/client", tags=["servers"])
+def servers_config_import_client(body: ImportClientTomlBody):
+    """Пайплайн «из инфраструктуры»: сохранить локальный client.toml в SQLite как шаблон."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    out = import_client_toml_from_path(cfg, body.template_name, body.path)
+    if not out.get("ok"):
+        return JSONResponse(out, status_code=400)
+    return out
+
+
+@app.get("/servers/config/client-templates", tags=["servers"])
+def servers_config_client_templates_list():
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    return {"client_templates": server_cfg_db.list_client_templates(cfg)}
+
+
+@app.get("/servers/config/client-templates/{name}", tags=["servers"])
+def servers_config_client_templates_get(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    t = server_cfg_db.get_client_template(cfg, name)
+    if not t:
+        return JSONResponse({"ok": False, "error": "не найден"}, status_code=404)
+    return t
+
+
+@app.post("/servers/config/client-templates", tags=["servers"])
+def servers_config_client_templates_upsert(body: ClientConfigTemplateBody):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    try:
+        return server_cfg_db.upsert_client_template(cfg, body.name, body.body)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.delete("/servers/config/client-templates/{name}", tags=["servers"])
+def servers_config_client_templates_delete(name: str):
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    ok, err = server_cfg_db.delete_client_template(cfg, name)
+    if ok:
+        return {"ok": True, "deleted": name}
+    return JSONResponse({"ok": False, "error": err or "не найден"}, status_code=404)
+
+
+@app.post("/servers/config/apply-client", tags=["servers"])
+def servers_config_apply_client(body: ClientApplyBody):
+    """
+    Записать шаблон **client.toml** из SQLite в **client_toml_path** и опционально перезапустить **anet-client** локально.
+    Слот тот же, что у **POST /servers/configure** и **POST /updates/apply** (**409** при занятости). SSH не нужен.
+    """
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "занят слот (идёт apply, bootstrap или другой configure/apply-client)",
+            },
+            status_code=409,
+        )
+    try:
+        out = apply_client_template(
+            cfg,
+            str(body.template_name).strip(),
+            dry_run=bool(body.dry_run),
+            restart=bool(body.restart),
+        )
+        if not out.get("ok") and out.get("error_code") == "client_template_not_found":
+            return JSONResponse(out, status_code=404)
+        if out.get("ok") and out.get("restarted"):
+            reset_speed_baseline()
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.post("/servers/configure", tags=["servers"])
+def servers_configure(body: ServersConfigureBody):
+    """
+    Заливка server.toml по шаблону из SQLite и привязкам host → template; опционально restart сервиса.
+    """
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "занят слот (идёт apply или bootstrap)",
+            },
+            status_code=409,
+        )
+    try:
+        tn = (body.template_name or "").strip() or None
+        hg = (body.host_group or "").strip() or None
+        hga = list(body.host_groups_any) if body.host_groups_any else None
+        out = run_configure(
+            cfg,
+            body.hosts,
+            tn,
+            body.dry_run,
+            body.restart,
+            host_group=hg,
+            host_groups_any=hga,
+        )
+        ec = out.get("error_code")
+        if ec in (
+            "host_not_in_servers",
+            "configure_hosts_and_group_mutual",
+            "configure_host_group_exclusive",
+            "configure_host_group_empty",
+            "configure_host_group_not_in_servers",
+            "configure_host_group_no_bindings",
+            "configure_host_groups_any_empty",
+            "configure_host_groups_union_missing",
+        ):
+            return JSONResponse(out, status_code=400)
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
 
 
 @app.post("/servers/restart", tags=["servers"])
@@ -616,7 +1317,12 @@ def server_remote_exec(host: str, body: ExecBody):
 
 
 @app.get("/status", tags=["switcher"])
-def status():
+def status(
+    include_speed: bool = Query(
+        False,
+        description="Добавить объект speed (как GET /metrics/speed): rx/tx, готовность, опционально TCP до servers",
+    ),
+):
     cfg = load_config()
     servers = list(cfg.get("servers") or [])
     with _state_lock:
@@ -624,6 +1330,9 @@ def status():
     s.pop("last_single_server_restart_at", None)
     s["single_server"] = len(servers) == 1
     s["can_switch"] = len(servers) > 1
+    s["local_anet_client"] = local_anet_client_install_report(cfg)
+    if include_speed:
+        s["speed"] = build_speed_report(cfg)
     return JSONResponse(s)
 
 

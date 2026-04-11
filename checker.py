@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 import socket
 import subprocess
@@ -182,8 +183,23 @@ def get_server_ip(host: str) -> str | None:
 TCP_TIMEOUT = 5.0
 
 
-def check_ssh_banner(host: str, port: int = 22, timeout: float = TCP_TIMEOUT) -> tuple[bool, str]:
-    """Проверка SSH по TCP и баннеру SSH-. Возвращает (успех, сообщение)."""
+def _ssh_banner_preview(data: bytes) -> str | None:
+    if not data:
+        return None
+    line = data.split(b"\n", 1)[0].decode("ascii", errors="replace").strip()
+    if len(line) > 120:
+        line = line[:117] + "..."
+    return line or None
+
+
+def check_ssh_banner(
+    host: str,
+    port: int = 22,
+    timeout: float = TCP_TIMEOUT,
+    *,
+    banner_preview: bool = False,
+) -> tuple[bool, str, str | None]:
+    """Проверка SSH по TCP и баннеру SSH-. Возвращает (успех, сообщение, префикс баннера или None)."""
     sock = None
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -194,14 +210,15 @@ def check_ssh_banner(host: str, port: int = 22, timeout: float = TCP_TIMEOUT) ->
         sock.close()
         sock = None
         if data and b"SSH-" in data:
-            return True, "OK"
-        return False, "не SSH (нет баннера)"
+            prev = _ssh_banner_preview(data) if banner_preview else None
+            return True, "OK", prev
+        return False, "не SSH (нет баннера)", None
     except socket.timeout:
-        return False, "таймаут"
+        return False, "таймаут", None
     except socket.gaierror as e:
-        return False, f"DNS/адрес: {e}"
+        return False, f"DNS/адрес: {e}", None
     except OSError as e:
-        return False, str(e)
+        return False, str(e), None
     finally:
         if sock is not None:
             try:
@@ -307,3 +324,51 @@ def systemctl_action(service_name: str, action: str, timeout_sec: float = 60.0) 
 def restart_anet_client(service_name: str) -> tuple[bool, str]:
     """Перезапуск systemd-сервиса anet-client. Возвращает (успех, сообщение)."""
     return systemctl_action(service_name, "restart", timeout_sec=30.0)
+
+
+def local_anet_client_install_report(cfg: dict) -> dict:
+    """
+    Локальная нода (свитчер): есть ли бинарник клиента, client.toml и ключи.
+    Используйте GET /status → local_anet_client; при needs_local_client_setup — POST /servers/bootstrap/stack.
+    """
+    install_dir = Path((cfg.get("anet_client_install_dir") or "").strip() or "/opt/anet-client").expanduser()
+    bin_name = (cfg.get("anet_client_binary_name") or "anet-client").strip()
+    bin_path = install_dir / bin_name
+    ctp = Path((cfg.get("client_toml_path") or "")).expanduser()
+    vf_raw = (cfg.get("anet_client_version_file") or "").strip()
+    vf_path = Path(vf_raw).expanduser() if vf_raw else None
+    ssh_kp = (cfg.get("ssh_key_path") or "").strip()
+
+    binary_present = bin_path.is_file()
+    binary_executable = binary_present and os.access(bin_path, os.X_OK)
+    toml_present = ctp.is_file()
+    addr, keys = read_client_toml(ctp) if toml_present else (None, None)
+    keys_ready = bool(keys and (keys.get("private_key") or "").strip() and (keys.get("server_pub_key") or "").strip())
+    version_file_present = bool(vf_path and vf_path.is_file())
+    pubkey_path = None
+    pubkey_present = False
+    if ssh_kp:
+        kp = Path(ssh_kp).expanduser()
+        pub = kp.with_name(kp.name + ".pub")
+        pubkey_path = str(pub)
+        pubkey_present = pub.is_file()
+
+    needs_local_client_setup = (
+        not binary_executable or not toml_present or not keys_ready or (bool(vf_raw) and not version_file_present)
+    )
+
+    return {
+        "client_install_dir": str(install_dir),
+        "client_binary_path": str(bin_path),
+        "client_binary_present": binary_present,
+        "client_binary_executable": binary_executable,
+        "client_toml_path": str(ctp),
+        "client_toml_present": toml_present,
+        "client_keys_ready": keys_ready,
+        "anet_client_version_file": vf_raw or None,
+        "client_version_file_present": version_file_present,
+        "ssh_key_path": ssh_kp or None,
+        "ssh_pubkey_path": pubkey_path,
+        "ssh_pubkey_present": pubkey_present,
+        "needs_local_client_setup": needs_local_client_setup,
+    }

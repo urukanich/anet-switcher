@@ -111,6 +111,52 @@ def run_remote_command(
         client.close()
 
 
+def run_remote_command_bytes(
+    host: str,
+    port: int,
+    username: str,
+    key_path: str | None,
+    command: str | list[str],
+    timeout: float,
+) -> tuple[int, bytes, bytes]:
+    """Как run_remote_command, но stdout/stderr без декодирования (для бинарного потока)."""
+    cmd = command_to_shell_string(command)
+    if not cmd:
+        raise ValueError("пустая команда")
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.load_system_host_keys()
+    except OSError:
+        pass
+
+    connect_kw: dict = {
+        "hostname": host,
+        "port": port,
+        "username": username,
+        "timeout": min(30.0, float(timeout)),
+        "allow_agent": True,
+        "look_for_keys": True,
+    }
+    if key_path:
+        p = Path(key_path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"SSH-ключ не найден: {p}")
+        connect_kw["key_filename"] = str(p)
+
+    client.connect(**connect_kw)
+    try:
+        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        stdin.close()
+        out_b = stdout.read()
+        err_b = stderr.read()
+        exit_code = stdout.channel.recv_exit_status()
+        return (int(exit_code), out_b, err_b)
+    finally:
+        client.close()
+
+
 def systemd_remote_action(
     host: str,
     port: int,

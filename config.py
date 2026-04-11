@@ -19,6 +19,11 @@ def _default_config_path() -> Path:
     return Path(__file__).resolve().parent / "switcher.toml"  # пусть будет папка скрипта по умолчанию
 
 
+def get_switcher_config_path() -> Path:
+    """Путь к switcher.toml (то же разрешение, что у load_config)."""
+    return _default_config_path()
+
+
 def _as_bool(v) -> bool:
     """TOML bool; строка 'false' не должна превращаться в True (как при bool('false'))."""
     if isinstance(v, bool):
@@ -62,6 +67,15 @@ def load_config() -> dict:
         "anet_client_install_dir": (os.environ.get("ANET_CLIENT_INSTALL_DIR") or "/opt/anet-client").strip().rstrip("/"),
         "anet_client_binary_name": os.environ.get("ANET_CLIENT_BINARY", "anet-client").strip(),
         "anet_server_binary_name": os.environ.get("ANET_SERVER_BINARY", "anet-server").strip(),
+        "anet_server_bootstrap_enabled": os.environ.get("ANET_SERVER_BOOTSTRAP", "").lower() in ("1", "true", "yes"),
+        "anet_bootstrap_credentials_enabled": os.environ.get("ANET_BOOTSTRAP_CREDENTIALS", "").lower()
+        in ("1", "true", "yes"),
+        "anet_server_bootstrap_host_allowlist": [],
+        "anet_server_bootstrap_server_toml_template": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_TEMPLATE", "").strip(),
+        "anet_server_bootstrap_unit_template": os.environ.get("ANET_BOOTSTRAP_UNIT_TEMPLATE", "").strip(),
+        "anet_server_bootstrap_server_toml_name": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_NAME", "server.toml").strip(),
+        "anet_server_configure_enabled": os.environ.get("ANET_SERVER_CONFIGURE", "").lower() in ("1", "true", "yes"),
+        "anet_server_config_db": os.environ.get("ANET_SERVER_CONFIG_DB", "").strip(),
         "github_download_timeout_sec": int(os.environ.get("ANET_GITHUB_DOWNLOAD_TIMEOUT", "300")),
         "updates_linux_arch_override": os.environ.get("ANET_UPDATES_LINUX_ARCH", "").strip(),
         "api_host": os.environ.get("ANET_SWITCHER_API_HOST", "127.0.0.1"),
@@ -74,6 +88,15 @@ def load_config() -> dict:
         "speed_include_server_tcp_rtt": os.environ.get("ANET_SPEED_SERVER_RTT", "").lower()
         in ("1", "true", "yes"),
         "speed_tcp_connect_timeout_sec": float(os.environ.get("ANET_SPEED_TCP_TIMEOUT", "2")),
+        "api_auth_enabled": os.environ.get("ANET_API_AUTH", "").lower() in ("1", "true", "yes"),
+        "api_bearer_token": os.environ.get("ANET_API_BEARER_TOKEN", "").strip(),
+        "api_basic_user": os.environ.get("ANET_API_BASIC_USER", "").strip(),
+        "api_basic_password": os.environ.get("ANET_API_BASIC_PASSWORD", ""),
+        "api_auth_public_extra_paths": [],
+        "observability_bandwidth_probe_enabled": False,
+        "observability_bandwidth_probe_megabytes": 4,
+        "observability_bandwidth_ssh_timeout_sec": 120.0,
+        "api_post_rate_limit_per_minute": int(os.environ.get("ANET_POST_RATE_LIMIT", "0")),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -148,6 +171,28 @@ def load_config() -> dict:
         raw["anet_client_binary_name"] = str(data["anet_client_binary_name"]).strip()
     if "anet_server_binary_name" in data:
         raw["anet_server_binary_name"] = str(data["anet_server_binary_name"]).strip()
+    if "anet_server_bootstrap_enabled" in data:
+        raw["anet_server_bootstrap_enabled"] = _as_bool(data["anet_server_bootstrap_enabled"])
+    if "anet_bootstrap_credentials_enabled" in data:
+        raw["anet_bootstrap_credentials_enabled"] = _as_bool(data["anet_bootstrap_credentials_enabled"])
+    if "anet_server_bootstrap_host_allowlist" in data and data["anet_server_bootstrap_host_allowlist"] is not None:
+        raw["anet_server_bootstrap_host_allowlist"] = [
+            str(x).strip() for x in data["anet_server_bootstrap_host_allowlist"] if x and str(x).strip()
+        ]
+    if "anet_server_bootstrap_server_toml_template" in data:
+        raw["anet_server_bootstrap_server_toml_template"] = str(
+            data["anet_server_bootstrap_server_toml_template"]
+        ).strip()
+    if "anet_server_bootstrap_unit_template" in data:
+        raw["anet_server_bootstrap_unit_template"] = str(data["anet_server_bootstrap_unit_template"]).strip()
+    if "anet_server_bootstrap_server_toml_name" in data:
+        raw["anet_server_bootstrap_server_toml_name"] = str(data["anet_server_bootstrap_server_toml_name"]).strip()
+    if "anet_server_configure_enabled" in data:
+        raw["anet_server_configure_enabled"] = _as_bool(data["anet_server_configure_enabled"])
+    if "anet_server_config_db" in data and str(data["anet_server_config_db"]).strip():
+        raw["anet_server_config_db"] = str(data["anet_server_config_db"]).strip()
+    elif "anet_server_config_db" in data:
+        raw["anet_server_config_db"] = ""
     if "github_download_timeout_sec" in data:
         raw["github_download_timeout_sec"] = int(data["github_download_timeout_sec"])
     if "updates_linux_arch_override" in data:
@@ -179,5 +224,32 @@ def load_config() -> dict:
         raw["speed_include_server_tcp_rtt"] = _as_bool(data["speed_include_server_tcp_rtt"])
     if "speed_tcp_connect_timeout_sec" in data:
         raw["speed_tcp_connect_timeout_sec"] = float(data["speed_tcp_connect_timeout_sec"])
+    if "api_auth_enabled" in data:
+        raw["api_auth_enabled"] = _as_bool(data["api_auth_enabled"])
+    if "api_bearer_token" in data and str(data["api_bearer_token"]).strip():
+        raw["api_bearer_token"] = str(data["api_bearer_token"]).strip()
+    elif "api_bearer_token" in data:
+        raw["api_bearer_token"] = ""
+    if "api_basic_user" in data:
+        raw["api_basic_user"] = str(data["api_basic_user"]).strip()
+    if "api_basic_password" in data:
+        raw["api_basic_password"] = str(data["api_basic_password"])
+    if "api_auth_public_extra_paths" in data and data["api_auth_public_extra_paths"] is not None:
+        raw["api_auth_public_extra_paths"] = [
+            str(p).strip() for p in data["api_auth_public_extra_paths"] if p and str(p).strip()
+        ]
+    if "observability_bandwidth_probe_enabled" in data:
+        raw["observability_bandwidth_probe_enabled"] = _as_bool(data["observability_bandwidth_probe_enabled"])
+    if "observability_bandwidth_probe_megabytes" in data:
+        raw["observability_bandwidth_probe_megabytes"] = int(data["observability_bandwidth_probe_megabytes"])
+    if "observability_bandwidth_ssh_timeout_sec" in data:
+        raw["observability_bandwidth_ssh_timeout_sec"] = float(data["observability_bandwidth_ssh_timeout_sec"])
+    if "api_post_rate_limit_per_minute" in data:
+        raw["api_post_rate_limit_per_minute"] = int(data["api_post_rate_limit_per_minute"])
+
+    if not (raw.get("anet_server_config_db") or "").strip():
+        sp = (raw.get("state_persistence_path") or "").strip()
+        if sp:
+            raw["anet_server_config_db"] = str(Path(sp).parent / "anet-server-config.sqlite")
 
     return raw

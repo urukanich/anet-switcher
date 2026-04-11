@@ -1,5 +1,5 @@
 # ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
-# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. README и anet-switcher.service).
+# Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. docs/manual.md и anet-switcher.service).
 #
 # Сервис переключает anet-client на следующий сервер (round-robin) при:
 # - недоступности ANet (handshake не проходит);
@@ -12,10 +12,11 @@ client_toml_path = "/opt/anet-client/client.toml"
 anet_service_name = "anet-client"
 
 # Список серверов для round-robin (host:port). Порядок задаёт очерёдность переключения.
+# Пример адресов (TEST-NET-2, RFC 5737) — замените на свои host:port
 servers = [
-    "87.121.47.88:8443",
-    "62.60.237.81:8443",
-    "77.110.116.238:8443",
+    "198.51.100.10:8443",
+    "198.51.100.11:8443",
+    "198.51.100.12:8443",
 ]
 
 # Интервал проверки (секунды). Минимум в коде — 15.
@@ -36,11 +37,11 @@ egress_check_timeout_sec = 10
 # speed_include_server_tcp_rtt = false
 # speed_tcp_connect_timeout_sec = 2.0
 
-# Порт SSH для проверки в GET /servers/status (только баннер SSH-)
+# Порт SSH для проверки в GET /servers/status и GET /servers/observability (только баннер SSH-)
 ssh_port = 22
 
 # --- Удалённое управление ANet-серверами по SSH (POST /servers/... stop|start|restart|exec) ---
-# Полная инструкция по ключам и authorized_keys — в README, раздел «Настройка SSH».
+# Полная инструкция по ключам и authorized_keys — docs/manual.md, раздел «Настройка SSH».
 #
 # 1) На хосте свитчера (под тем же пользователем, что запускает сервис, часто root):
 #    ssh-keygen -t ed25519 -f /root/.ssh/anet_switcher_ed25519 -N ""
@@ -55,6 +56,9 @@ ssh_port = 22
 #
 # Пока false — эндпоинты POST /servers/... возвращают 403.
 remote_management_enabled = false
+# Одноразовый пароль в POST /servers/bootstrap/stack (установка pubkey + опционально клиент на свитчере + servers в TOML + bootstrap).
+# По умолчанию false; переменная ANET_BOOTSTRAP_CREDENTIALS=1 — то же. Только с HTTPS / приватной сетью.
+# anet_bootstrap_credentials_enabled = false
 ssh_remote_user = "root"
 # Явный ключ (рекомендуется для systemd). Пустая строка / закомментировано — см. п. 4 выше.
 # ssh_key_path = "/root/.ssh/anet_switcher_ed25519"
@@ -88,11 +92,56 @@ anet_server_binary_name = "anet-server"
 github_download_timeout_sec = 300
 # updates_linux_arch_override = "amd64"
 
+# --- Первичная установка anet-server на чистую ноду (POST /servers/bootstrap) ---
+# Отдельно от POST /updates/apply: создаётся каталог, бинарник из server_{версия}.zip, anet.tag, server.toml, systemd unit.
+# Нужны remote_management_enabled = true и anet_server_bootstrap_enabled = true. Тот же слот, что у apply (не параллелить).
+# Хост в теле запроса может быть НЕ из servers: пустой anet_server_bootstrap_host_allowlist = любой SSH-хост (риск — см. docs/manual.md).
+# Непустой allowlist: только перечисленные имена/IP или хосты из servers.
+# anet_server_bootstrap_enabled = false
+# anet_server_bootstrap_host_allowlist = ["10.0.0.50"]
+# Шаблон server.toml в формате upstream ANet (секции [network], [server], [crypto], …), не устаревший [main]/listen:
+# https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs — плейсхолдеры см. docs/bootstrap.md и examples/server.toml.minimal
+# anet_server_bootstrap_server_toml_template = "/etc/anet-switcher/server.toml.template"
+# Имя файла в install_dir (только безопасные символы), по умолчанию server.toml
+# anet_server_bootstrap_server_toml_name = "server.toml"
+# Опционально свой unit (иначе встроенный минимальный unit для Type=simple + ExecStart)
+# anet_server_bootstrap_unit_template = "/etc/anet-switcher/anet-server.service.template"
+
+# --- Централизованный server.toml по SQLite (GET/POST/DELETE /servers/config/*, POST /servers/configure) ---
+# Источник правды — БД: bootstrap пишет готовый server.toml в server_templates и заливает через configure; импорт — POST .../import/server|client
+# client.toml в БД — CRUD .../client-templates; запись на диск свитчера и restart anet-client — POST /servers/config/apply-client
+# Журнал configure / bootstrap / apply-client — GET /servers/config/audit (таблица apply_audit в той же SQLite)
+# Группы хостов для POST /servers/configure (host_group): GET/POST/DELETE /servers/config/host-groups, PUT .../members
+# anet_server_configure_enabled = false
+# Путь к БД; по умолчанию — рядом с state_persistence_path: anet-server-config.sqlite
+# anet_server_config_db = "/var/lib/anet-switcher/anet-server-config.sqlite"
+
 # Счётчик переключений и last_switch_at между рестартами процесса (JSON рядом с каталогом switcher.toml)
 # Пустая строка state_persistence_path = "" — отключить; иначе путь по умолчанию: <каталог switcher.toml>/anet-switcher-state.json
 # state_persistence_path = "/var/lib/anet-switcher/state.json"
 # state_switch_history_max = 0   # сколько последних записей {at, from, to} хранить; 0 = только счётчик и время
 
+# --- Тяжёлый замер полосы по SSH (GET /servers/observability?include_bandwidth=true) ---
+# Нужны remote_management_enabled и ключ SSH; на ноде выполняется фиксированный dd нулей в stdout.
+# observability_bandwidth_probe_enabled = false
+# observability_bandwidth_probe_megabytes = 4
+# observability_bandwidth_ssh_timeout_sec = 120
+
+# Лимит POST в минуту на IP (скользящее окно 60 с); 0 = выкл. Переменная окружения: ANET_POST_RATE_LIMIT
+# api_post_rate_limit_per_minute = 0
+
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"
 api_port = 8765
+
+# --- Опциональная HTTP-авторизация (когда API не только на localhost) ---
+# Включить: api_auth_enabled = true и задать хотя бы один способ:
+#   • api_bearer_token — заголовок Authorization: Bearer <токен> или X-API-Key: <токен>
+#   • api_basic_user + api_basic_password — Authorization: Basic ...
+# Без токена и без пары user/password защищённые маршруты отвечают 503 (ошибка конфигурации).
+# Публично без проверки: /, /health, /openapi.json, /docs*, /redoc*; опционально точные пути:
+# api_auth_public_extra_paths = ["/custom-probe"]
+# api_auth_enabled = false
+# api_bearer_token = "сгенерируйте-длинную-случайную-строку"
+# api_basic_user = "admin"
+# api_basic_password = "..."
