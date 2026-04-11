@@ -74,6 +74,11 @@ def load_config() -> dict:
         "speed_include_server_tcp_rtt": os.environ.get("ANET_SPEED_SERVER_RTT", "").lower()
         in ("1", "true", "yes"),
         "speed_tcp_connect_timeout_sec": float(os.environ.get("ANET_SPEED_TCP_TIMEOUT", "2")),
+        "api_auth_enabled": os.environ.get("ANET_API_AUTH", "").lower() in ("1", "true", "yes"),
+        "api_bearer_token": os.environ.get("ANET_API_BEARER_TOKEN", "").strip(),
+        "api_basic_user": os.environ.get("ANET_API_BASIC_USER", "").strip(),
+        "api_basic_password": os.environ.get("ANET_API_BASIC_PASSWORD", ""),
+        "api_auth_public_extra_paths": [],
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -179,5 +184,19 @@ def load_config() -> dict:
         raw["speed_include_server_tcp_rtt"] = _as_bool(data["speed_include_server_tcp_rtt"])
     if "speed_tcp_connect_timeout_sec" in data:
         raw["speed_tcp_connect_timeout_sec"] = float(data["speed_tcp_connect_timeout_sec"])
+    if "api_auth_enabled" in data:
+        raw["api_auth_enabled"] = _as_bool(data["api_auth_enabled"])
+    if "api_bearer_token" in data and str(data["api_bearer_token"]).strip():
+        raw["api_bearer_token"] = str(data["api_bearer_token"]).strip()
+    elif "api_bearer_token" in data:
+        raw["api_bearer_token"] = ""
+    if "api_basic_user" in data:
+        raw["api_basic_user"] = str(data["api_basic_user"]).strip()
+    if "api_basic_password" in data:
+        raw["api_basic_password"] = str(data["api_basic_password"])
+    if "api_auth_public_extra_paths" in data and data["api_auth_public_extra_paths"] is not None:
+        raw["api_auth_public_extra_paths"] = [
+            str(p).strip() for p in data["api_auth_public_extra_paths"] if p and str(p).strip()
+        ]
 
     return raw

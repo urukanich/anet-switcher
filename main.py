@@ -14,9 +14,11 @@ from pathlib import Path
 
 from fastapi import Body, FastAPI
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 from pydantic import BaseModel, Field
 
 from client_stats import build_client_stats_report
+from api_auth import check_http_api_auth, validate_api_auth_config
 from config import load_config
 from speed_metrics import build_speed_report, reset_speed_baseline
 from checker import (
@@ -90,6 +92,7 @@ def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
+    validate_api_auth_config(cfg)
     _hydrate_state_from_disk(cfg)
     if cfg.get("servers"):
         t = threading.Thread(target=_run_check_loop, daemon=True)
@@ -116,6 +119,15 @@ app = FastAPI(
         {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
     ],
 )
+
+
+@app.middleware("http")
+async def _api_auth_middleware(request: Request, call_next):
+    resp = check_http_api_auth(request, load_config())
+    if resp is not None:
+        return resp
+    return await call_next(request)
+
 
 # Состояние (заполняется фоновым потоком)
 _state = {

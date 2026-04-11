@@ -60,6 +60,9 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_SWITCHER_INTERVAL` — интервал проверки (сек).
 - `ANET_EGRESS_URL` — URL для проверки egress IP.
 - `ANET_SWITCHER_API_HOST` / `ANET_SWITCHER_API_PORT` — хост/порт API (по умолчанию 127.0.0.1:8765).
+- `ANET_API_AUTH` — `1`/`true` — включить проверку HTTP-авторизации на защищённых маршрутах (см. **Безопасность**).
+- `ANET_API_BEARER_TOKEN` — общий секрет: заголовок `Authorization: Bearer …` или `X-API-Key: …`.
+- `ANET_API_BASIC_USER` / `ANET_API_BASIC_PASSWORD` — опционально пара для **HTTP Basic** (можно вместе с Bearer — достаточно одного успешного способа).
 - `ANET_STATE_FILE` — путь к JSON со счётчиком переключений и `last_switch_at`; **пустая строка** отключает персистентность (переопределяет TOML).
 - `ANET_STATE_HISTORY_MAX` — сколько последних переключений держать в истории в файле и в **GET /status** (`0` = только счётчик и время).
 - `ANET_CLIENT_STATS_FILE` — путь к JSON со статистикой клиента для **GET /client/stats**.
@@ -209,6 +212,8 @@ sudo systemctl start anet-switcher
 
 По умолчанию API слушает `127.0.0.1:8765` (только localhost).
 
+Если включена **`api_auth_enabled`** (или `ANET_API_AUTH`), для всех маршрутов кроме **`/`**, **`/health`**, **`/openapi.json`**, **`/docs`**, **`/redoc`** и их вложенных путей (статика Swagger) требуется **либо** совпадение **`api_bearer_token`** с заголовком **`Authorization: Bearer …`** или **`X-API-Key: …`**, **либо** пара **`api_basic_user`** / **`api_basic_password`** в **Basic**. Можно настроить оба способа — проходит любой. Если авторизация включена, но не задан ни токен, ни пользователь+пароль Basic, ответ **503**. Дополнительные пути без проверки — список **`api_auth_public_extra_paths`** (точное совпадение пути).
+
 ## Поведение
 
 - В фоне раз в `check_interval_sec` секунд:
@@ -229,6 +234,7 @@ sudo systemctl start anet-switcher
 ## Безопасность
 
 - Не держите API свитчера открытым в интернет: в unit по умолчанию `--host 127.0.0.1`.
+- При выставлении API на не-localhost интерфейс включите **`api_auth_enabled`** и задайте **`api_bearer_token`** и/или **Basic** в TOML (или переменные **`ANET_API_*`**). **mTLS** (проверка клиентского сертификата) в коде приложения не поднимается — типичный вариант: **nginx** / **Caddy** перед uvicorn с `ssl_verify_client` и проксированием на loopback.
 - **POST /updates/apply** опасен при утечке доступа к API: меняет бинарники и перезапускает сервисы. Держите **`updates_apply_enabled = false`**, пока явно не нужно; комбинируйте с привязкой API к localhost.
 - Конфиг и client.toml содержат чувствительные данные — права доступа только у root/нужного пользователя.
 - Для перезапуска anet-client сервис запускается от root; при необходимости можно вынести вызов `systemctl` в отдельный helper с правами (sudoers).

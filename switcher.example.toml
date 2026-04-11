@@ -96,3 +96,15 @@ github_download_timeout_sec = 300
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"
 api_port = 8765
+
+# --- Опциональная HTTP-авторизация (когда API не только на localhost) ---
+# Включить: api_auth_enabled = true и задать хотя бы один способ:
+#   • api_bearer_token — заголовок Authorization: Bearer <токен> или X-API-Key: <токен>
+#   • api_basic_user + api_basic_password — Authorization: Basic ...
+# Без токена и без пары user/password защищённые маршруты отвечают 503 (ошибка конфигурации).
+# Публично без проверки: /, /health, /openapi.json, /docs*, /redoc*; опционально точные пути:
+# api_auth_public_extra_paths = ["/custom-probe"]
+# api_auth_enabled = false
+# api_bearer_token = "сгенерируйте-длинную-случайную-строку"
+# api_basic_user = "admin"
+# api_basic_password = "..."
