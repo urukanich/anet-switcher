@@ -5,3 +5,10 @@ __pycache__/
 venv/
 *.pyc
 client.toml
+
+# Локальные секреты и артефакты
+.env
+.env.*
+*.sqlite
+*.sqlite3
+.DS_Store
