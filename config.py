@@ -19,6 +19,11 @@ def _default_config_path() -> Path:
     return Path(__file__).resolve().parent / "switcher.toml"  # пусть будет папка скрипта по умолчанию
 
 
+def get_switcher_config_path() -> Path:
+    """Путь к switcher.toml (то же разрешение, что у load_config)."""
+    return _default_config_path()
+
+
 def _as_bool(v) -> bool:
     """TOML bool; строка 'false' не должна превращаться в True (как при bool('false'))."""
     if isinstance(v, bool):
@@ -63,10 +68,14 @@ def load_config() -> dict:
         "anet_client_binary_name": os.environ.get("ANET_CLIENT_BINARY", "anet-client").strip(),
         "anet_server_binary_name": os.environ.get("ANET_SERVER_BINARY", "anet-server").strip(),
         "anet_server_bootstrap_enabled": os.environ.get("ANET_SERVER_BOOTSTRAP", "").lower() in ("1", "true", "yes"),
+        "anet_bootstrap_credentials_enabled": os.environ.get("ANET_BOOTSTRAP_CREDENTIALS", "").lower()
+        in ("1", "true", "yes"),
         "anet_server_bootstrap_host_allowlist": [],
         "anet_server_bootstrap_server_toml_template": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_TEMPLATE", "").strip(),
         "anet_server_bootstrap_unit_template": os.environ.get("ANET_BOOTSTRAP_UNIT_TEMPLATE", "").strip(),
         "anet_server_bootstrap_server_toml_name": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_NAME", "server.toml").strip(),
+        "anet_server_configure_enabled": os.environ.get("ANET_SERVER_CONFIGURE", "").lower() in ("1", "true", "yes"),
+        "anet_server_config_db": os.environ.get("ANET_SERVER_CONFIG_DB", "").strip(),
         "github_download_timeout_sec": int(os.environ.get("ANET_GITHUB_DOWNLOAD_TIMEOUT", "300")),
         "updates_linux_arch_override": os.environ.get("ANET_UPDATES_LINUX_ARCH", "").strip(),
         "api_host": os.environ.get("ANET_SWITCHER_API_HOST", "127.0.0.1"),
@@ -160,6 +169,8 @@ def load_config() -> dict:
         raw["anet_server_binary_name"] = str(data["anet_server_binary_name"]).strip()
     if "anet_server_bootstrap_enabled" in data:
         raw["anet_server_bootstrap_enabled"] = _as_bool(data["anet_server_bootstrap_enabled"])
+    if "anet_bootstrap_credentials_enabled" in data:
+        raw["anet_bootstrap_credentials_enabled"] = _as_bool(data["anet_bootstrap_credentials_enabled"])
     if "anet_server_bootstrap_host_allowlist" in data and data["anet_server_bootstrap_host_allowlist"] is not None:
         raw["anet_server_bootstrap_host_allowlist"] = [
             str(x).strip() for x in data["anet_server_bootstrap_host_allowlist"] if x and str(x).strip()
@@ -172,6 +183,12 @@ def load_config() -> dict:
         raw["anet_server_bootstrap_unit_template"] = str(data["anet_server_bootstrap_unit_template"]).strip()
     if "anet_server_bootstrap_server_toml_name" in data:
         raw["anet_server_bootstrap_server_toml_name"] = str(data["anet_server_bootstrap_server_toml_name"]).strip()
+    if "anet_server_configure_enabled" in data:
+        raw["anet_server_configure_enabled"] = _as_bool(data["anet_server_configure_enabled"])
+    if "anet_server_config_db" in data and str(data["anet_server_config_db"]).strip():
+        raw["anet_server_config_db"] = str(data["anet_server_config_db"]).strip()
+    elif "anet_server_config_db" in data:
+        raw["anet_server_config_db"] = ""
     if "github_download_timeout_sec" in data:
         raw["github_download_timeout_sec"] = int(data["github_download_timeout_sec"])
     if "updates_linux_arch_override" in data:
@@ -217,5 +234,10 @@ def load_config() -> dict:
         raw["api_auth_public_extra_paths"] = [
             str(p).strip() for p in data["api_auth_public_extra_paths"] if p and str(p).strip()
         ]
+
+    if not (raw.get("anet_server_config_db") or "").strip():
+        sp = (raw.get("state_persistence_path") or "").strip()
+        if sp:
+            raw["anet_server_config_db"] = str(Path(sp).parent / "anet-server-config.sqlite")
 
     return raw

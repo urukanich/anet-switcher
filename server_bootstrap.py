@@ -1,17 +1,25 @@
 # -*- coding: utf-8 -*-
 """
 Первичная установка anet-server на ноду по SSH: бинарник из GitHub, anet.tag, server.toml, systemd unit.
-Не использует SQLite — шаблон server.toml задаётся файлом в конфиге или минимальный встроенный текст.
+Greenfield: TLS и ключи на машине свитчера; готовый server.toml — в SQLite (**anet_server_config_db**), заливка на ноду через **run_configure** (источник правды — БД).
+Если путь к БД не задан, server.toml отправляется по SFTP как раньше. Свой шаблон — **anet_server_bootstrap_server_toml_template**.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
+import secrets
 import shlex
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
+from anet_bootstrap_server_template import default_server_toml_bootstrap_template
+from anet_client_placeholders import build_greenfield_client_toml
+from anet_ed25519_keygen import generate_client_keypair, generate_server_signing_keypair
+from anet_server_placeholders import build_server_toml_placeholder_map
+from bootstrap_local_tls import local_generate_quic_tls_pems
 from remote_ssh import run_remote_command, sftp_put_file, systemd_remote_action
 from updates import invalidate_github_release_cache, normalize_tag
 from updates_apply import (
@@ -34,14 +42,9 @@ def _render_placeholders(template: str, mapping: dict[str, str]) -> str:
     return out
 
 
-def _default_server_toml(anet_listen: str) -> str:
-    import json
-
-    return (
-        "# Сгенерировано anet-switcher bootstrap — проверьте секреты и параметры.\n"
-        "[main]\n"
-        f"listen = {json.dumps((anet_listen or '').strip())}\n"
-    )
+def render_placeholders(template: str, mapping: dict[str, str]) -> str:
+    """Подстановка {ключ} в шаблоне (общая для bootstrap и configure)."""
+    return _render_placeholders(template, mapping)
 
 
 def _builtin_unit_file(install_dir: str, binary_name: str, service_name: str) -> str:
@@ -87,6 +90,13 @@ def _suggest_servers_entry(ssh_host: str, anet_listen: str) -> str:
     return f"{ssh_host}:{_listen_port(anet_listen)}"
 
 
+def _resolve_client_main_address(ssh_host: str, anet_listen: str, client_address: str | None) -> str:
+    ca = (client_address or "").strip()
+    if ca:
+        return ca
+    return _suggest_servers_entry(ssh_host, anet_listen)
+
+
 def _systemd_unit_path(service_name: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9@._-]+", service_name or ""):
         raise ValueError(f"недопустимое имя systemd-сервиса: {service_name!r}")
@@ -117,6 +127,21 @@ def remote_probe_installed(
     return {"has_binary": has_bin, "has_unit": has_unit, "probe_ok": code == 0}
 
 
+def _sanitize_bootstrap_stem(host: str) -> str:
+    h = (host or "").strip()
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", h).strip("-")
+    return (s or "host")[:120]
+
+
+def _config_db_path(cfg: dict) -> str | None:
+    p = (cfg.get("anet_server_config_db") or "").strip()
+    return p or None
+
+
+def _valid_sqlite_template_name(n: str) -> bool:
+    return bool(n and re.fullmatch(r"[A-Za-z0-9._-]+", n))
+
+
 def _bootstrap_host_allowlisted(cfg: dict, host: str, servers: list[str]) -> bool:
     from remote_ssh import hosts_from_servers
 
@@ -140,6 +165,10 @@ def bootstrap_one_host(
     anet_listen: str,
     if_present: IfPresent,
     dry_run: bool,
+    write_client_toml: bool = False,
+    client_address: str | None = None,
+    bootstrap_server_template_name: str | None = None,
+    bootstrap_client_template_name: str | None = None,
 ) -> dict[str, Any]:
     install_dir = (cfg.get("anet_server_install_dir") or "/root/server").strip().rstrip("/")
     bin_name = (cfg.get("anet_server_binary_name") or "anet-server").strip()
@@ -159,25 +188,25 @@ def bootstrap_one_host(
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     tmo = min(timeout, 300.0)
 
-    mapping = {
-        "ssh_host": host,
-        "anet_listen": anet_listen,
-        "install_dir": install_dir,
-        "binary_name": bin_name,
-        "service_name": svc,
-        "server_toml_remote_path": remote_toml,
-    }
-
     try:
         server_tmpl = _load_text_template(
             cfg,
             "anet_server_bootstrap_server_toml_template",
-            lambda: _default_server_toml(anet_listen),
+            default_server_toml_bootstrap_template,
         )
     except FileNotFoundError as e:
         return {"host": host, "ok": False, "error": str(e)}
 
-    server_body = _render_placeholders(server_tmpl, mapping)
+    uses_pem = "{quic_cert_pem}" in server_tmpl and "{quic_key_pem}" in server_tmpl
+
+    cl_priv, _cl_pub, client_fp = generate_client_keypair()
+    srv_sign_priv, srv_sign_pub = generate_server_signing_keypair()
+    auth_token = secrets.token_urlsafe(32)
+
+    mapping = build_server_toml_placeholder_map(cfg, host, {"anet_listen": anet_listen})
+    mapping["server_signing_key"] = srv_sign_priv
+    mapping["allowed_clients_toml"] = json.dumps([client_fp], ensure_ascii=False)
+    mapping["auth_server_token"] = auth_token
 
     try:
         unit_tmpl = _load_text_template(
@@ -212,6 +241,16 @@ def bootstrap_one_host(
             "probe": probe,
         }
 
+    if uses_pem:
+        c, k = local_generate_quic_tls_pems()
+        mapping["quic_cert_pem"] = c.rstrip("\n")
+        mapping["quic_key_pem"] = k.rstrip("\n")
+    server_body = _render_placeholders(server_tmpl, mapping)
+
+    dbp = _config_db_path(cfg)
+    tname_db = (bootstrap_server_template_name or "").strip() or f"bootstrap-server-{_sanitize_bootstrap_stem(host)}"
+    cname_db = (bootstrap_client_template_name or "").strip() or f"bootstrap-client-{_sanitize_bootstrap_stem(host)}"
+
     if dry_run:
         return {
             "host": host,
@@ -225,6 +264,12 @@ def bootstrap_one_host(
             "unit_bytes": len(unit_body.encode("utf-8")),
             "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
             "probe": probe,
+            "client_fingerprint": client_fp,
+            "server_public_signing_key": srv_sign_pub,
+            "uses_embedded_quic_pem": uses_pem,
+            "config_db_path_configured": bool(dbp),
+            "server_template_name": tname_db if dbp else None,
+            "client_template_name": cname_db if (dbp and write_client_toml) else None,
         }
 
     if if_present == "reinstall" and has_any:
@@ -257,23 +302,55 @@ def bootstrap_one_host(
         finally:
             tpath.unlink(missing_ok=True)
 
-        with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
-            tf.write(server_body)
-            spath = Path(tf.name)
-        try:
-            sftp_put_file(host, ssh_port, user, key_path, spath, remote_toml + ".new", min(tmo, 120.0), mode=0o644)
-        finally:
-            spath.unlink(missing_ok=True)
-        code, out, err = run_remote_command(
-            host,
-            ssh_port,
-            user,
-            key_path,
-            f"mv -f {shlex.quote(remote_toml + '.new')} {shlex.quote(remote_toml)}",
-            tmo,
-        )
-        if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
+        db_path_ok = bool(dbp)
+        if db_path_ok:
+            if not _valid_sqlite_template_name(tname_db):
+                return {"host": host, "ok": False, "error": f"недопустимое имя шаблона сервера: {tname_db!r}"}
+            import server_config_db as db
+
+            db.upsert_template(cfg, tname_db, server_body)
+            db.upsert_binding(
+                cfg,
+                host,
+                tname_db,
+                json.dumps({"anet_listen": anet_listen}, ensure_ascii=False),
+            )
+            from server_configure import run_configure
+
+            conf = run_configure(
+                cfg,
+                [host],
+                template_name=tname_db,
+                dry_run=False,
+                restart=False,
+                require_hosts_in_servers=False,
+            )
+            if not conf.get("ok"):
+                row0 = (conf.get("results") or [{}])[0]
+                return {
+                    "host": host,
+                    "ok": False,
+                    "error": row0.get("error") or "не удалось залить server.toml после записи в БД",
+                    "configure_results": conf.get("results"),
+                }
+        else:
+            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
+                tf.write(server_body)
+                spath = Path(tf.name)
+            try:
+                sftp_put_file(host, ssh_port, user, key_path, spath, remote_toml + ".new", min(tmo, 120.0), mode=0o644)
+            finally:
+                spath.unlink(missing_ok=True)
+            code, out, err = run_remote_command(
+                host,
+                ssh_port,
+                user,
+                key_path,
+                f"mv -f {shlex.quote(remote_toml + '.new')} {shlex.quote(remote_toml)}",
+                tmo,
+            )
+            if code != 0:
+                return {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
 
         with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
             tf.write(unit_body)
@@ -310,7 +387,7 @@ def bootstrap_one_host(
         if code != 0:
             return {"host": host, "ok": False, "error": (err or out or "systemctl start failed").strip()}
 
-        return {
+        out: dict[str, Any] = {
             "host": host,
             "ok": True,
             "tag": tag_name,
@@ -319,7 +396,25 @@ def bootstrap_one_host(
             "server_toml": remote_toml,
             "unit": unit_path,
             "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
+            "client_fingerprint": client_fp,
+            "server_public_signing_key": srv_sign_pub,
+            "uses_embedded_quic_pem": uses_pem,
+            "config_db_persisted": db_path_ok,
+            "server_template_name": tname_db if db_path_ok else None,
         }
+        if write_client_toml:
+            main_addr = _resolve_client_main_address(host, anet_listen, client_address)
+            client_body = build_greenfield_client_toml(main_addr, cl_priv, srv_sign_pub)
+            if db_path_ok:
+                if not _valid_sqlite_template_name(cname_db):
+                    return {"host": host, "ok": False, "error": f"недопустимое имя шаблона клиента: {cname_db!r}"}
+                db.upsert_client_template(cfg, cname_db, client_body)
+                out["client_template_name"] = cname_db
+            ct_path = Path((cfg.get("client_toml_path") or "./client.toml")).expanduser()
+            ct_path.parent.mkdir(parents=True, exist_ok=True)
+            ct_path.write_text(client_body, encoding="utf-8")
+            out["client_toml_written"] = str(ct_path)
+        return out
     except Exception as e:
         log.exception("bootstrap %s: %s", host, e)
         return {"host": host, "ok": False, "error": str(e)}
@@ -332,10 +427,28 @@ def run_bootstrap(
     anet_listen: str,
     if_present: IfPresent,
     dry_run: bool,
+    write_client_toml: bool = False,
+    client_address: str | None = None,
+    bootstrap_server_template_name: str | None = None,
+    bootstrap_client_template_name: str | None = None,
 ) -> dict[str, Any]:
     """
     hosts: список SSH-хостов (IP или DNS), не обязательно из servers.
     """
+    if write_client_toml and len(hosts) != 1:
+        return {
+            "ok": False,
+            "error": "write_client_toml допустим только при ровно одном хосте в запросе",
+            "tag": None,
+            "results": [],
+        }
+    if (bootstrap_server_template_name or bootstrap_client_template_name) and len(hosts) != 1:
+        return {
+            "ok": False,
+            "error": "bootstrap_server_template_name / bootstrap_client_template_name только при одном хосте в запросе",
+            "tag": None,
+            "results": [],
+        }
     servers = list(cfg.get("servers") or [])
     for h in hosts:
         if not _bootstrap_host_allowlisted(cfg, h, servers):
@@ -377,7 +490,18 @@ def run_bootstrap(
             overall = True
             for h in hosts:
                 r = bootstrap_one_host(
-                    cfg, h.strip(), tag_name, ver_flat, local_bin, anet_listen, if_present, dry_run
+                    cfg,
+                    h.strip(),
+                    tag_name,
+                    ver_flat,
+                    local_bin,
+                    anet_listen,
+                    if_present,
+                    dry_run,
+                    write_client_toml=write_client_toml,
+                    client_address=client_address,
+                    bootstrap_server_template_name=bootstrap_server_template_name,
+                    bootstrap_client_template_name=bootstrap_client_template_name,
                 )
                 results.append(r)
                 if r.get("http_status") == 409:

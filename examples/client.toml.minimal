@@ -1,0 +1,16 @@
+# Пример client.toml под anet-client (upstream CoreConfig).
+# Актуальные поля: https://github.com/ZeroTworu/anet/blob/master/anet-client-core/src/config.rs
+#
+# Пайплайн «из инфраструктуры»: содержимое можно загрузить в SQLite через
+# POST /servers/config/import/client (см. README).
+
+[main]
+address = "87.0.0.1:8443"
+tun_name = "anet-client"
+
+[keys]
+private_key = "REPLACE_WITH_BASE64"
+server_pub_key = "REPLACE_WITH_BASE64"
+
+[transport]
+mode = "quic"

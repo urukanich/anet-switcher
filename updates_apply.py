@@ -328,6 +328,56 @@ def apply_client(
                 log.error("systemctl start после обновления клиента: %s", msg_s)
 
 
+def install_local_client_from_release_for_bootstrap(
+    cfg: dict,
+    release: dict,
+    tag_name: str,
+    ver_flat: str,
+) -> dict:
+    """
+    Установка бинарника anet-client с релиза на машину свитчера (без проверки updates_apply_enabled).
+    systemctl stop/start: ошибки stop игнорируются (юнита ещё нет); start в конце — предупреждение в лог при сбое.
+    """
+    install_dir = Path((cfg.get("anet_client_install_dir") or "").strip() or "/opt/anet-client").expanduser()
+    bin_name = (cfg.get("anet_client_binary_name") or "anet-client").strip()
+    vf = (cfg.get("anet_client_version_file") or "").strip()
+    svc = (cfg.get("anet_service_name") or "anet-client").strip()
+    arch = detect_linux_zip_arch(cfg)
+    asset_name = f"client-linux-{arch}_{ver_flat}.zip"
+    url = asset_browser_url(release, asset_name)
+    if not url:
+        return {"ok": False, "error": f"нет asset {asset_name!r} в релизе {tag_name!r}"}
+
+    dl_timeout = float(max(30, cfg.get("github_download_timeout_sec", 300)))
+    token = (cfg.get("github_token") or "").strip() or None
+    bin_path = install_dir / bin_name
+
+    try:
+        ok_stop, msg_stop = systemctl_action(svc, "stop", timeout_sec=90.0)
+        if not ok_stop:
+            log.info("bootstrap client: systemctl stop пропущен или неуспешен: %s", msg_stop)
+
+        install_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="anet-switcher-bootstrap-client-") as td:
+            zpath = Path(td) / asset_name
+            log.info("Скачивание клиента %s (bootstrap)", asset_name)
+            download_to_path(url, zpath, token, dl_timeout)
+            extract_zip_entry_named(zpath, bin_name, bin_path)
+
+        if vf:
+            Path(vf).expanduser().parent.mkdir(parents=True, exist_ok=True)
+            Path(vf).expanduser().write_text(tag_name.strip() + "\n", encoding="utf-8")
+
+        return {"ok": True, "tag": tag_name, "binary": str(bin_path), "version_file": vf or None}
+    except Exception as e:
+        log.exception("install_local_client_from_release_for_bootstrap: %s", e)
+        return {"ok": False, "error": str(e)}
+    finally:
+        ok_s, msg_s = systemctl_action(svc, "start", timeout_sec=90.0)
+        if not ok_s:
+            log.warning("bootstrap client: systemctl start после установки: %s", msg_s)
+
+
 def apply_server_host(
     cfg: dict,
     host: str,
