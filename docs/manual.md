@@ -10,7 +10,7 @@
 
 ## Основания для переподключения
 
-1. **Недоступность VPN** — handshake ANet (Phase I → Phase II) до текущего сервера не проходит.
+1. **Недоступность VPN** — внешний IP (egress) не совпадает с IP текущего сервера; либо egress-проверка недоступна **и** handshake ANet не проходит. Один лишь таймаут handshake при живом egress **не** переключает сервер (на anet ≥0.7 зонд часто даёт ложный negative).
 2. **Трафик не через VPN** — текущий внешний IP машины не совпадает с IP выбранного ANet-сервера (значит трафик идёт мимо туннеля).
 
 При выполнении любого из условий свитчер выставляет следующий сервер из списка в `client.toml` и перезапускает `anet-client` через `systemctl restart anet-client`. Поддерживаются и **legacy** `[main] address`, и актуальный формат **`[[servers]]` + `dsn`** (новый клиент ANet); API по-прежнему использует `host:port`. Если в `client.toml` ещё нет `[[servers]]`, свитчер **сам дописывает** блоки по списку `servers` из `switcher.toml` (схема обычно `quic://`) и перезапускает клиент.
@@ -297,7 +297,7 @@ sudo systemctl start anet-switcher
   1. Читается текущий endpoint из `client.toml` (первый `[[servers]].dsn` → `host:port`, иначе `[main] address`).
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если **ANet недоступен** или **egress IP ≠ IP сервера** — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер (`[[servers]]` reorder/dsn и/или legacy `address`), выполняется `systemctl restart anet-client`.
+- Если **egress IP ≠ IP текущего сервера** (или egress недоступен и handshake тоже плохой) — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер (`[[servers]]` reorder/dsn и/или legacy `address`), выполняется `systemctl restart anet-client`. Диагностика **`anet`** в **GET /servers/status** — UDP Phase I→II с frag-заголовком ANet ≥0.7; при живом egress один failed handshake сам по себе сервер не меняет.
 - Если в списке **только один** сервер, endpoint в `client.toml` **не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
 
 Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers`.

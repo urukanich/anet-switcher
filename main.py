@@ -462,7 +462,20 @@ def _run_check_loop():
 
             egress_ok, egress_ip = get_egress_ip(egress_url, timeout_sec=egress_timeout)
             server_ip = get_server_ip(host) if host else None
-            egress_matches = egress_ok and server_ip and (egress_ip.strip() == server_ip.strip())
+            egress_matches = bool(
+                egress_ok and server_ip and (egress_ip.strip() == server_ip.strip())
+            )
+            # Handshake-зонд (старый UDP Phase I/II) на anet ≥0.7 часто даёт ложный
+            # таймаут, пока VPN реально жив (egress == IP сервера). Не уводим
+            # round-robin только из-за anet_ok=false, если egress совпал.
+            # Переключение: egress не совпал с текущим сервером, либо egress-проверку
+            # сделать не удалось и handshake тоже не ок.
+            if egress_matches:
+                need_switch = False
+            elif not egress_ok:
+                need_switch = not anet_ok
+            else:
+                need_switch = True
 
             with _state_lock:
                 _state["current_server"] = current_address
@@ -471,7 +484,13 @@ def _run_check_loop():
                 _state["anet_ok"] = anet_ok
                 _state["egress_ok"] = egress_ok
                 _state["last_check_at"] = time.time()
-                need_switch = not anet_ok or not egress_matches
+
+            if not anet_ok and egress_matches:
+                log.info(
+                    "ANet handshake: %s — игнор для switch (egress %s == server)",
+                    anet_msg,
+                    egress_ip,
+                )
 
             if need_switch:
                 reason = []

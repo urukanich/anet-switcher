@@ -88,6 +88,26 @@ def _x25519_ephemeral() -> tuple[bytes, bytes]:
     return priv.private_bytes_raw(), pub
 
 
+def _wrap_handshake_datagram(payload: bytes) -> bytes:
+    """
+    ANet ≥0.7: UDP handshake всегда с 2-байтовым frag-заголовком [index][total]
+    (даже при frag_enabled=false → index=0, total=1). Без него MultiKeyAnetUdpSocket
+    / DatagramReassembler молча отбрасывает пакет → таймаут в диагностике.
+    Ответ Phase II сервер шлёт без этого заголовка (сырой UDP).
+    """
+    return bytes((0, 1)) + payload
+
+
+def _unwrap_handshake_datagram(data: bytes) -> bytes:
+    """Снять frag-заголовок, если ответ случайно обёрнут (total==1); иначе вернуть как есть."""
+    if len(data) >= 2 and data[0] == 0 and data[1] == 1 and len(data) > 2 + NONCE_LEN:
+        # Эвристика: после снятия должен остаться nonce(12)+tag≥16
+        inner = data[2:]
+        if len(inner) >= NONCE_LEN + 16:
+            return inner
+    return data
+
+
 def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
     """Проверка доступности ANet по handshake (Phase I -> Phase II). keys: private_key, server_pub_key (base64)."""
     if ChaCha20Poly1305 is None:
@@ -116,13 +136,14 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
         return False, f"x25519: {e}"
 
     signed_dh = _sign_dh_key(signing_key, ephem_pub)
+    # Message { dh_client_exchange, padding } — padding пустой ок для proto3
     msg_bytes = _encode_dh_client_exchange(ephem_pub, signed_dh, client_pub_bytes)
     key = _handshake_cipher_key(server_pub_bytes)
     import os
     nonce = os.urandom(NONCE_LEN)
     cipher = ChaCha20Poly1305(key)
     ciphertext = cipher.encrypt(nonce, msg_bytes, None)
-    packet = nonce + ciphertext
+    packet = _wrap_handshake_datagram(nonce + ciphertext)
 
     sock = None
     try:
@@ -141,6 +162,7 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
             except Exception:
                 pass
 
+    data = _unwrap_handshake_datagram(data)
     if len(data) < NONCE_LEN + 16:
         return False, "короткий ответ"
     try:

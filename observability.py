@@ -90,6 +90,8 @@ def collect_servers_status(
     Статус всех серверов из конфига: ANet (handshake), SSH (баннер), опционально ICMP.
     Структура как у GET /servers/status.
     """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     servers = list(cfg.get("servers") or [])
     client_toml = Path(cfg["client_toml_path"])
     ssh_port = int(cfg.get("ssh_port", 22))
@@ -97,10 +99,8 @@ def collect_servers_status(
     _, keys = read_client_toml(client_toml)
     k = keys or {}
 
-    for address in servers:
+    def _probe_one(address: str) -> dict[str, Any]:
         address = (address or "").strip()
-        if not address:
-            continue
         host, anet_port = parse_address(address)
 
         t0 = time.perf_counter()
@@ -130,9 +130,30 @@ def collect_servers_status(
             if ssh_banner:
                 d["ssh_banner_preview"] = ssh_banner
             row["diagnostics"] = d
-        result.append(row)
+        return row
 
-    out: dict[str, Any] = {"servers": result}
+    addrs = [a.strip() for a in servers if a and str(a).strip()]
+    if not addrs:
+        out: dict[str, Any] = {"servers": []}
+    else:
+        # Параллельно: иначе N×10с таймаута handshake подряд подвешивают эндпоинт
+        rows_by_addr: dict[str, dict[str, Any]] = {}
+        workers = min(8, len(addrs))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_probe_one, a): a for a in addrs}
+            for fut in as_completed(futs):
+                addr = futs[fut]
+                try:
+                    rows_by_addr[addr] = fut.result()
+                except Exception as e:
+                    host, anet_port = parse_address(addr)
+                    rows_by_addr[addr] = {
+                        "server": addr,
+                        "anet": {"ok": False, "message": str(e), "ms": 0},
+                        "ssh": {"ok": False, "message": str(e), "ms": 0},
+                    }
+        result = [rows_by_addr[a] for a in addrs if a in rows_by_addr]
+        out = {"servers": result}
     if include_diagnostics:
         out["diagnostics"] = {
             "client_toml_path": str(client_toml),
