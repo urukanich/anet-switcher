@@ -163,19 +163,116 @@ def get_egress_ip(url: str, timeout_sec: float = 10.0) -> tuple[bool, str]:
         return False, str(e)
 
 
-def parse_address(addr: str) -> tuple[str, int]:
-    """'host:port' -> (host, port)."""
-    addr = addr.strip().strip('"\'')
+def format_host_port(host: str, port: int) -> str:
+    """Собрать host:port; для голого IPv6 добавить скобки."""
+    h = (host or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        return f"{h}:{int(port)}"
+    if ":" in h:
+        return f"[{h}]:{int(port)}"
+    return f"{h}:{int(port)}"
+
+
+def _split_host_port(addr: str) -> tuple[str, int]:
+    """Только host:port / [ipv6]:port (без URL-схемы)."""
+    addr = (addr or "").strip().strip("\"'")
     if ":" in addr:
         host, port = addr.rsplit(":", 1)
         return host.strip(), int(port)
     return addr, 8443
 
 
+def parse_address(addr: str) -> tuple[str, int]:
+    """'host:port', '[ipv6]:port' или DSN quic://… → (host, port)."""
+    addr = (addr or "").strip().strip("\"'")
+    if "://" in addr:
+        hp = dsn_to_host_port(addr)
+        if not hp:
+            raise ValueError(f"bad dsn: {addr}")
+        return _split_host_port(hp)
+    return _split_host_port(addr)
+
+
+def dsn_to_host_port(dsn: str) -> str | None:
+    """
+    Из DSN вида quic://host:8443 / ssh://[::1]:822 извлечь канонический host:port.
+    Без схемы — вернуть нормализованный host:port, если строка похожа на адрес.
+    """
+    raw = (dsn or "").strip().strip("\"'")
+    if not raw:
+        return None
+    from urllib.parse import urlparse
+
+    if "://" not in raw:
+        try:
+            host, port = _split_host_port(raw)
+            return format_host_port(host, port)
+        except Exception:
+            return None
+    u = urlparse(raw)
+    host = u.hostname
+    if not host:
+        return None
+    if u.port is not None:
+        port = int(u.port)
+    else:
+        scheme = (u.scheme or "").lower()
+        port = {
+            "quic": 8443,
+            "ssh": 822,
+            "vnc": 5900,
+            "ws": 80,
+            "wss": 443,
+            "http": 80,
+            "https": 443,
+            "wrtc": 443,
+        }.get(scheme, 8443)
+    return format_host_port(host, port)
+
+
+def replace_dsn_endpoint(dsn: str, new_host_port: str, default_scheme: str = "quic") -> str:
+    """Подменить host:port в DSN, сохранив scheme / path / query / fragment."""
+    from urllib.parse import urlparse
+
+    host, port = parse_address(new_host_port)
+    netloc = format_host_port(host, port)
+    raw = (dsn or "").strip()
+    if not raw or "://" not in raw:
+        return f"{default_scheme}://{netloc}"
+    u = urlparse(raw)
+    scheme = (u.scheme or default_scheme).strip() or default_scheme
+    path = u.path or ""
+    query = f"?{u.query}" if u.query else ""
+    fragment = f"#{u.fragment}" if u.fragment else ""
+    return f"{scheme}://{netloc}{path}{query}{fragment}"
+
+
+def host_ports_equal(a: str | None, b: str | None) -> bool:
+    """Сравнение endpoint'ов (host:port / DSN) без учёта схемы."""
+    if not a or not b:
+        return False
+    try:
+        ha, pa = parse_address(a)
+        hb, pb = parse_address(b)
+    except Exception:
+        return False
+
+    def _norm_host(h: str) -> str:
+        h = h.strip().lower()
+        if h.startswith("[") and h.endswith("]"):
+            return h[1:-1]
+        return h
+
+    return _norm_host(ha) == _norm_host(hb) and int(pa) == int(pb)
+
+
 def get_server_ip(host: str) -> str | None:
     """Резолв хоста в один IP (для сравнения с egress)."""
+    h = (host or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
     try:
-        return socket.gethostbyname(host)
+        return socket.gethostbyname(h)
     except Exception:
         return None
 
@@ -227,71 +324,394 @@ def check_ssh_banner(
                 pass
 
 
+def _client_toml_keys_from_text(text: str, keys: dict) -> dict:
+    if keys.get("private_key") and keys.get("server_pub_key"):
+        return keys
+    in_keys = False
+    for line in text.splitlines():
+        if line.strip().startswith("[keys]"):
+            in_keys = True
+            continue
+        if line.strip().startswith("["):
+            in_keys = False
+        if in_keys and "=" in line:
+            k, _, v = line.partition("=")
+            k, v = k.strip(), v.strip().strip("\"'")
+            if k == "private_key":
+                keys["private_key"] = v
+            if k == "server_pub_key":
+                keys["server_pub_key"] = v
+    return keys
+
+
+def _iter_servers_blocks(text: str) -> list[tuple[int, int, str]]:
+    """
+    Список (start_line, end_line, block) для каждого [[servers]]…
+    end_line — индекс первой строки после блока (следующий [[servers]] или другая секция […]).
+    """
+    lines = text.splitlines(keepends=True)
+    starts: list[int] = []
+    for i, line in enumerate(lines):
+        if line.strip() == "[[servers]]":
+            starts.append(i)
+    if not starts:
+        return []
+    blocks: list[tuple[int, int, str]] = []
+    for j, start in enumerate(starts):
+        if j + 1 < len(starts):
+            end = starts[j + 1]
+        else:
+            end = start + 1
+            while end < len(lines):
+                s = lines[end].strip()
+                if s.startswith("[") and s != "[[servers]]":
+                    break
+                end += 1
+        blocks.append((start, end, "".join(lines[start:end])))
+    return blocks
+
+
+def _dsn_from_servers_block(block: str) -> str | None:
+    m = re.search(r'^\s*dsn\s*=\s*["\']([^"\']+)["\']', block, re.MULTILINE)
+    return m.group(1).strip() if m else None
+
+
+def _client_toml_has_servers_dsn(text: str) -> bool:
+    """True, если есть хотя бы один [[servers]] с непустым dsn."""
+    for _s, _e, block in _iter_servers_blocks(text):
+        dsn = _dsn_from_servers_block(block)
+        if dsn and dsn.strip():
+            return True
+    try:
+        try:
+            import tomllib
+        except ImportError:
+            import tomli as tomllib
+        data = tomllib.loads(text)
+        for item in data.get("servers") or []:
+            if isinstance(item, dict) and (item.get("dsn") or "").strip():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _detect_client_dsn_scheme(text: str, default: str = "quic") -> str:
+    """Угадать схему DSN по legacy [transport] mode, иначе default."""
+    m = re.search(
+        r'^\s*mode\s*=\s*["\'](quic|ssh|vnc|websocket|ws|wss|ahttp)["\']',
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    if not m:
+        return default
+    mode = m.group(1).lower()
+    return {
+        "quic": "quic",
+        "ssh": "ssh",
+        "vnc": "vnc",
+        "websocket": "ws",
+        "ws": "ws",
+        "wss": "wss",
+        "ahttp": "https",
+    }.get(mode, default)
+
+
+def _normalize_host_port_list(entries: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in entries or []:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        try:
+            h, p = parse_address(s)
+            hp = format_host_port(h, p)
+        except Exception:
+            continue
+        key = hp.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(hp)
+    return out
+
+
+def _format_auto_servers_blocks(
+    ordered: list[str],
+    *,
+    scheme: str = "quic",
+    timeout_secs: int = 10,
+) -> str:
+    lines = [
+        "",
+        "# --- anet-switcher: автосозданы блоки servers для нового anet-client ---",
+        "",
+    ]
+    for i, hp in enumerate(ordered):
+        dsn = f"{scheme}://{hp}"
+        lines.append("[[servers]]")
+        lines.append(f'name = "node-{i + 1}"')
+        lines.append(f'dsn = "{dsn}"')
+        lines.append(f"timeout_secs = {int(timeout_secs)}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _insert_servers_chunk(text: str, chunk: str) -> str:
+    """Вставить блоки [[servers]] перед [keys], иначе после [main], иначе в конец."""
+    chunk = chunk if chunk.endswith("\n") else chunk + "\n"
+    m_keys = re.search(r"^\[keys\]", text, re.MULTILINE)
+    if m_keys:
+        return text[: m_keys.start()] + chunk + text[m_keys.start() :]
+    m_main = re.search(r"^\[main\]\s*$", text, re.MULTILINE)
+    if m_main:
+        # конец секции [main]: следующая строка, начинающаяся с [
+        rest_start = m_main.end()
+        m_next = re.search(r"^\[", text[rest_start:], re.MULTILINE)
+        if m_next:
+            at = rest_start + m_next.start()
+            return text[:at] + chunk + text[at:]
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text + chunk
+
+
+def ensure_client_toml_servers(
+    path: Path,
+    servers: list[str] | None = None,
+    *,
+    active: str | None = None,
+    dsn_scheme: str | None = None,
+    timeout_secs: int = 10,
+) -> dict:
+    """
+    Если в client.toml нет [[servers]] с dsn — дописать блоки по списку servers
+    (host:port из switcher.toml). active (если задан) ставится первым.
+
+    Не трогает уже существующие [[servers]]. Возвращает
+    {ok, changed, count, error?}.
+    """
+    if not path.exists():
+        return {"ok": False, "changed": False, "count": 0, "error": "client.toml не найден"}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if _client_toml_has_servers_dsn(text):
+        n = sum(1 for _s, _e, b in _iter_servers_blocks(text) if _dsn_from_servers_block(b))
+        return {"ok": True, "changed": False, "count": n}
+
+    pool = _normalize_host_port_list(list(servers or []))
+    active_hp = None
+    if active and str(active).strip():
+        try:
+            h, p = parse_address(str(active).strip())
+            active_hp = format_host_port(h, p)
+        except Exception:
+            active_hp = None
+    if not active_hp:
+        # legacy address из файла
+        cur, _ = read_client_toml(path)
+        active_hp = cur
+
+    ordered: list[str] = []
+    if active_hp:
+        ordered.append(active_hp)
+    for hp in pool:
+        if not any(host_ports_equal(hp, x) for x in ordered):
+            ordered.append(hp)
+    if not ordered:
+        return {
+            "ok": False,
+            "changed": False,
+            "count": 0,
+            "error": "не из чего собрать [[servers]] (пустой servers и нет address)",
+        }
+
+    scheme = (dsn_scheme or "").strip() or _detect_client_dsn_scheme(text)
+    chunk = _format_auto_servers_blocks(ordered, scheme=scheme, timeout_secs=timeout_secs)
+    new_text = _insert_servers_chunk(text, chunk)
+    path.write_text(new_text, encoding="utf-8")
+    return {"ok": True, "changed": True, "count": len(ordered), "scheme": scheme}
+
+
 def read_client_toml(path: Path) -> tuple[str | None, dict | None]:
-    """Читает client.toml. Возвращает (current_address, keys_dict) или (None, None)."""
+    """
+    Читает client.toml. Возвращает (current_address host:port, keys_dict) или (None, None).
+
+    Приоритет текущего сервера:
+    1) первый блок [[servers]] → dsn (новый формат ANet);
+    2) [main] address (legacy).
+    API и switcher.toml по-прежнему оперируют host:port без схемы.
+    """
     if not path.exists():
         return None, None
     text = path.read_text(encoding="utf-8", errors="replace")
     address = None
-    keys = {}
+    keys: dict = {}
 
     try:
         try:
             import tomllib
         except ImportError:
             import tomli as tomllib
-        data = tomllib.loads(text.encode("utf-8"))
-        main = data.get("main") or {}
+        data = tomllib.loads(text)
         _q = "\"'"
-        address = (main.get("address") or "").strip().strip(_q)
-        k = (data.get("keys") or {})
+        servers = data.get("servers") or []
+        if isinstance(servers, list) and servers:
+            first = servers[0] if isinstance(servers[0], dict) else {}
+            dsn = (first.get("dsn") or "").strip().strip(_q)
+            if dsn:
+                address = dsn_to_host_port(dsn)
+        if not address:
+            main = data.get("main") or {}
+            raw_addr = (main.get("address") or "").strip().strip(_q)
+            if raw_addr:
+                address = dsn_to_host_port(raw_addr) or raw_addr
+        k = data.get("keys") or {}
         keys = {
             "private_key": (k.get("private_key") or "").strip().strip(_q),
             "server_pub_key": (k.get("server_pub_key") or "").strip().strip(_q),
         }
+        # per-server override на первой ноде — для handshake свитчера
+        if isinstance(servers, list) and servers and isinstance(servers[0], dict):
+            spk = (servers[0].get("server_pub_key") or "").strip().strip(_q)
+            if spk:
+                keys["server_pub_key"] = spk
     except Exception:
         pass
 
     if not address:
+        blocks = _iter_servers_blocks(text)
+        if blocks:
+            dsn = _dsn_from_servers_block(blocks[0][2])
+            if dsn:
+                address = dsn_to_host_port(dsn)
+    if not address:
         m = re.search(r'^\s*address\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
         if m:
-            address = m.group(1).strip()
-    if not keys.get("private_key") or not keys.get("server_pub_key"):
-        in_keys = False
-        for line in text.splitlines():
-            if line.strip().startswith("[keys]"):
-                in_keys = True
-                continue
-            if line.strip().startswith("["):
-                in_keys = False
-            if in_keys and "=" in line:
-                k, _, v = line.partition("=")
-                k, v = k.strip(), v.strip().strip('"\'')
-                if k == "private_key":
-                    keys["private_key"] = v
-                if k == "server_pub_key":
-                    keys["server_pub_key"] = v
+            raw = m.group(1).strip()
+            address = dsn_to_host_port(raw) or raw
 
+    keys = _client_toml_keys_from_text(text, keys)
     return address or None, keys if (keys.get("private_key") and keys.get("server_pub_key")) else None
 
 
-def set_client_toml_address(path: Path, new_address: str) -> bool:
-    """Подменяет значение address в [main] в client.toml. new_address — без кавычек, кавычки допишутся."""
+def set_client_toml_address(
+    path: Path,
+    new_address: str,
+    *,
+    servers_pool: list[str] | None = None,
+    dsn_scheme: str | None = None,
+) -> bool:
+    """
+    Выставить активный сервер в client.toml как host:port (как в switcher.toml / API).
+
+    Новый формат: при наличии [[servers]] нужный endpoint ставится первым
+    (reorder) либо обновляется dsn у первого блока (схема/path/query сохраняются).
+    Если [[servers]] нет — при переданном servers_pool (или хотя бы new_address)
+    блоки создаются автоматически через ensure_client_toml_servers.
+    Legacy: подмена [main] address.
+    Если есть и то и другое — обновляются оба (двойная запись на переходный период).
+    """
     if not path.exists():
         return False
-    text = path.read_text(encoding="utf-8", errors="replace")
-    # Заменить первую строку address = "..." или address = '...'
-    new_line = f'address = "{new_address}"'
-    new_text, n = re.subn(
-        r'^(\s*address\s*=\s*)["\'][^"\']*["\']',
-        new_line,
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if n == 0:
+    new_address = (new_address or "").strip().strip("\"'")
+    if not new_address:
         return False
-    path.write_text(new_text, encoding="utf-8")
+    # нормализуем к host:port
+    try:
+        h, p = parse_address(new_address)
+        new_address = format_host_port(h, p)
+    except Exception:
+        return False
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not _client_toml_has_servers_dsn(text):
+        pool = list(servers_pool or [])
+        ens = ensure_client_toml_servers(
+            path,
+            pool,
+            active=new_address,
+            dsn_scheme=dsn_scheme,
+        )
+        if not ens.get("ok") and not re.search(
+            r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE
+        ):
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+
+    original = text
+    changed = False
+    servers_ok = False
+
+    blocks = _iter_servers_blocks(text)
+    if blocks:
+        match_i = None
+        for i, (_s, _e, block) in enumerate(blocks):
+            dsn = _dsn_from_servers_block(block)
+            if dsn and host_ports_equal(dsn_to_host_port(dsn), new_address):
+                match_i = i
+                break
+        lines = text.splitlines(keepends=True)
+        first_start = blocks[0][0]
+        last_end = blocks[-1][1]
+        if match_i is not None and match_i != 0:
+            order = [match_i] + [i for i in range(len(blocks)) if i != match_i]
+            middle = "".join(blocks[i][2] for i in order)
+            text = "".join(lines[:first_start]) + middle + "".join(lines[last_end:])
+            changed = True
+            servers_ok = True
+        elif match_i == 0:
+            servers_ok = True
+        else:
+            # целевого блока нет — правим dsn первого, сохраняя scheme
+            old_dsn = _dsn_from_servers_block(blocks[0][2]) or ""
+            new_dsn = replace_dsn_endpoint(old_dsn, new_address)
+            new_block, n = re.subn(
+                r'^(\s*dsn\s*=\s*)["\'][^"\']*["\']',
+                rf'\1"{new_dsn}"',
+                blocks[0][2],
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if n == 0:
+                # нет строки dsn — вставим после заголовка
+                blines = blocks[0][2].splitlines(keepends=True)
+                if blines:
+                    insert = f'dsn = "{new_dsn}"\n'
+                    new_block = blines[0] + insert + "".join(blines[1:])
+                    n = 1
+            if n:
+                b0_end = blocks[0][1]
+                text = "".join(lines[:first_start]) + new_block + "".join(lines[b0_end:])
+                changed = True
+                servers_ok = True
+
+    # legacy [main] address — если ключ есть в файле
+    has_legacy_address = bool(
+        re.search(r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE)
+    )
+    if has_legacy_address:
+        new_text, n = re.subn(
+            r'^(\s*address\s*=\s*)["\'][^"\']*["\']',
+            f'address = "{new_address}"',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if n:
+            if new_text != text:
+                changed = True
+            text = new_text
+            servers_ok = True
+
+    if not blocks and not has_legacy_address:
+        return False
+    if blocks and not servers_ok and not has_legacy_address:
+        return False
+    if text == original:
+        # уже нужный primary (или нечего менять) — успех без записи
+        return bool(servers_ok)
+    path.write_text(text, encoding="utf-8")
     return True
 
 

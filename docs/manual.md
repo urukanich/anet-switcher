@@ -13,7 +13,7 @@
 1. **Недоступность VPN** — handshake ANet (Phase I → Phase II) до текущего сервера не проходит.
 2. **Трафик не через VPN** — текущий внешний IP машины не совпадает с IP выбранного ANet-сервера (значит трафик идёт мимо туннеля).
 
-При выполнении любого из условий свитчер подменяет `address` в `client.toml` на следующий в списке сервер и перезапускает `anet-client` через `systemctl restart anet-client`.
+При выполнении любого из условий свитчер выставляет следующий сервер из списка в `client.toml` и перезапускает `anet-client` через `systemctl restart anet-client`. Поддерживаются и **legacy** `[main] address`, и актуальный формат **`[[servers]]` + `dsn`** (новый клиент ANet); API по-прежнему использует `host:port`. Если в `client.toml` ещё нет `[[servers]]`, свитчер **сам дописывает** блоки по списку `servers` из `switcher.toml` (схема обычно `quic://`) и перезапускает клиент.
 
 ## Требования
 
@@ -80,7 +80,7 @@ sudo nano /opt/anet-client/switcher.toml
 
 Минимально задайте:
 
-- **client_toml_path** — путь к `client.toml` (в нём будет меняться только `[main]` → `address`).
+- **client_toml_path** — путь к `client.toml` (активный сервер: первый `[[servers]].dsn` и/или legacy `[main] address`).
 - **anet_service_name** — имя systemd-сервиса, по умолчанию `anet-client`.
 - **servers** — список `host:port` в порядке round-robin.
 - **check_interval_sec** — интервал проверки (секунды), не меньше 15.
@@ -294,17 +294,17 @@ sudo systemctl start anet-switcher
 ## Поведение
 
 - В фоне раз в `check_interval_sec` секунд:
-  1. Читается текущий `address` из `client.toml`.
+  1. Читается текущий endpoint из `client.toml` (первый `[[servers]].dsn` → `host:port`, иначе `[main] address`).
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если **ANet недоступен** или **egress IP ≠ IP сервера** — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` подменяется `address`, выполняется `systemctl restart anet-client`.
-- Если в списке **только один** сервер, **address не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
+- Если **ANet недоступен** или **egress IP ≠ IP сервера** — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер (`[[servers]]` reorder/dsn и/или legacy `address`), выполняется `systemctl restart anet-client`.
+- Если в списке **только один** сервер, endpoint в `client.toml` **не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
 
 Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers`.
 
 ## Особенности реализации
 
-- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены `address` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
+- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены endpoint в `client.toml` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
 - **Скорость туннеля**: см. **GET /metrics/speed**; нужны те же **`client_stats_*`**, что для **GET /client/stats**. После **POST /switch**, автоматического round-robin и перезапуска при одном сервере накопленная база для скорости обнуляется.
 - **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
 

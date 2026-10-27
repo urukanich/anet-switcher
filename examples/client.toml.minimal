@@ -1,16 +1,21 @@
 # Пример client.toml под anet-client (upstream CoreConfig).
 # Актуальные поля: https://github.com/ZeroTworu/anet/blob/master/anet-client-core/src/config.rs
 #
+# Новые клиенты требуют непустой [[servers]] с dsn (quic:// / ssh:// / …).
+# Поле [main] address — legacy; свитчер при переключении обновляет оба формата, если они есть.
+#
 # Пайплайн «из инфраструктуры»: содержимое можно загрузить в SQLite через
 # POST /servers/config/import/client (см. docs/manual.md).
 
 [main]
-address = "192.0.2.1:8443"
+# address = "192.0.2.1:8443"   # только для старых anet-client
 tun_name = "anet-client"
+
+[[servers]]
+name = "primary"
+dsn = "quic://192.0.2.1:8443"
+timeout_secs = 10
 
 [keys]
 private_key = "REPLACE_WITH_BASE64"
 server_pub_key = "REPLACE_WITH_BASE64"
-
-[transport]
-mode = "quic"

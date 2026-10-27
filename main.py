@@ -32,8 +32,10 @@ from checker import (
     local_anet_client_install_report,
     read_client_toml,
     set_client_toml_address,
+    ensure_client_toml_servers,
     restart_anet_client,
     parse_address,
+    host_ports_equal,
 )
 from remote_ssh import (
     command_to_shell_string,
@@ -398,9 +400,8 @@ def _next_server_round_robin(servers: list[str], current: str | None) -> str | N
     """Следующий сервер по round-robin (следующий в списке после current)."""
     if not servers:
         return None
-    current = (current or "").strip()
     for i, s in enumerate(servers):
-        if (s or "").strip() == current:
+        if host_ports_equal(s, current):
             next_i = (i + 1) % len(servers)
             return servers[next_i].strip()
     return servers[0].strip() if servers else None
@@ -422,10 +423,32 @@ def _run_check_loop():
         egress_timeout = cfg.get("egress_check_timeout_sec", 10)
         try:
             current_address, keys = read_client_toml(client_toml)
+            ens = ensure_client_toml_servers(
+                client_toml,
+                servers,
+                active=current_address or (servers[0] if servers else None),
+            )
+            if ens.get("changed"):
+                log.info(
+                    "В %s добавлены [[servers]] (%s шт., scheme=%s)",
+                    client_toml,
+                    ens.get("count"),
+                    ens.get("scheme") or "quic",
+                )
+                ok_r, msg_r = restart_anet_client(service_name)
+                if ok_r:
+                    reset_speed_baseline()
+                    log.info("anet-client перезапущен после автосоздания [[servers]]")
+                else:
+                    log.error("Перезапуск после [[servers]]: %s", msg_r)
+                current_address, keys = read_client_toml(client_toml)
+            elif not ens.get("ok") and ens.get("error"):
+                log.warning("ensure [[servers]]: %s", ens.get("error"))
+
             if not current_address:
-                log.warning("Не удалось прочитать address из %s", client_toml)
+                log.warning("Не удалось прочитать address/dsn из %s", client_toml)
                 with _state_lock:
-                    _state["last_error"] = "нет address в client.toml"
+                    _state["last_error"] = "нет address/[[servers]] в client.toml"
                     _state["last_check_at"] = time.time()
                 time.sleep(interval)
                 continue
@@ -492,7 +515,7 @@ def _run_check_loop():
                     time.sleep(interval)
                     continue
 
-                if set_client_toml_address(client_toml, next_addr):
+                if set_client_toml_address(client_toml, next_addr, servers_pool=servers):
                     ok, msg = restart_anet_client(service_name)
                     if ok:
                         with _state_lock:
@@ -507,7 +530,7 @@ def _run_check_loop():
                 else:
                     with _state_lock:
                         _state["last_error"] = "не удалось записать client.toml"
-                    log.error("Не удалось обновить address в %s", client_toml)
+                    log.error("Не удалось обновить address/[[servers]] в %s", client_toml)
 
         except Exception as e:
             log.exception("Ошибка в цикле проверки: %s", e)
@@ -1359,11 +1382,17 @@ def switch_next():
         )
 
     current_address, _ = read_client_toml(client_toml)
+    ensure_client_toml_servers(
+        client_toml,
+        servers,
+        active=current_address or (servers[0] if servers else None),
+    )
+    current_address, _ = read_client_toml(client_toml)
     next_addr = _next_server_round_robin(servers, current_address)
     if not next_addr:
         return JSONResponse({"ok": False, "error": "не удалось выбрать следующий сервер"}, status_code=400)
 
-    if not set_client_toml_address(client_toml, next_addr):
+    if not set_client_toml_address(client_toml, next_addr, servers_pool=servers):
         return JSONResponse({"ok": False, "error": "не удалось записать client.toml"}, status_code=500)
 
     ok, msg = restart_anet_client(service_name)

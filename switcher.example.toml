@@ -5,7 +5,7 @@
 # - недоступности ANet (handshake не проходит);
 # - несовпадении внешнего IP машины с IP текущего сервера (трафик не через VPN).
 
-# Путь к client.toml (здесь будет подменяться [main] address)
+# Путь к client.toml (активный сервер: [[servers]].dsn и/или legacy [main] address)
 client_toml_path = "/opt/anet-client/client.toml"
 
 # Имя systemd-юнита anet-client на ЭТОМ хосте (round-robin и POST /updates/apply: stop → замена бинарника → start)

@@ -3,7 +3,8 @@
 Ориентир для client.toml под upstream ANet (anet-client-core).
 
 Схема: https://github.com/ZeroTworu/anet/blob/master/anet-client-core/src/config.rs
-Пайплайн «с нуля»: подставьте address и ключи в [keys]; остальное можно дописать по документации репозитория.
+Актуальный клиент требует непустой [[servers]] с dsn (quic://host:port и т.д.).
+Legacy [main] address оставляем для старых бинарников / двойной записи свитчером.
 """
 from __future__ import annotations
 
@@ -19,24 +20,40 @@ def build_greenfield_client_toml(
     tun_name: str = "anet-client",
 ) -> str:
     """
-    client.toml в духе contrib/config/client.toml: QUIC, stats/stealth/quic_transport как на эталоне bootstrap.
+    client.toml в духе contrib/config/client.toml: [[servers]] + dsn, плюс legacy address.
     """
     addr = (address or "").strip()
+    dsn = addr if "://" in addr else f"quic://{addr}"
+    # host:port для legacy address (без зависимости от checker)
+    if "://" in addr:
+        from urllib.parse import urlparse
+
+        u = urlparse(addr)
+        if u.hostname:
+            host = u.hostname
+            port = u.port or 8443
+            legacy = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        else:
+            legacy = addr
+    else:
+        legacy = addr
     return (
         "# Сгенерировано anet-switcher (bootstrap). Схема: "
         + ANET_UPSTREAM_CLIENT_TOML_REF
         + "\n\n"
         + f"""[main]
-address = "{addr}"
+# Legacy: старые anet-client читают address; новые (>= с [[servers]]) игнорируют поле.
+address = "{legacy}"
 tun_name = "{tun_name}"
 manual_routing = false
 route_for = []
 exclude_route_for = []
 dns_server_list = ["1.1.1.1", "8.8.8.8"]
 
-[transport]
-mode = "quic"
-ssh_user = "root"
+[[servers]]
+name = "primary"
+dsn = "{dsn}"
+timeout_secs = 10
 
 [keys]
 private_key = "{private_key_b64}"
@@ -66,20 +83,22 @@ max_mtu = 1500
 def default_client_toml_greenfield() -> str:
     """Минимальный каркас client.toml (секции как в CoreConfig), без секретов — только заготовка."""
     return (
-        "# Пайплайн «с нуля»: заполните address и [keys]; схема: "
+        "# Пайплайн «с нуля»: заполните [[servers]].dsn и [keys]; схема: "
         + ANET_UPSTREAM_CLIENT_TOML_REF
         + "\n\n"
         + """[main]
-address = "YOUR_SERVER_HOST:8443"
+# Legacy (опционально): address = "YOUR_SERVER_HOST:8443"
 tun_name = "anet-client"
 manual_routing = false
+
+[[servers]]
+name = "primary"
+dsn = "quic://YOUR_SERVER_HOST:8443"
+timeout_secs = 10
 
 [keys]
 private_key = "BASE64_PRIVATE_KEY"
 server_pub_key = "BASE64_SERVER_PUBLIC_KEY"
-
-[transport]
-mode = "quic"
 
 [stats]
 enabled = false
