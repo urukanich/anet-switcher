@@ -346,6 +346,63 @@ def get_server_ip(host: str) -> str | None:
         return None
 
 
+def server_matching_egress(servers: list[str], egress_ip: str | None) -> str | None:
+    """
+    Найти entry из ``servers`` (host:port / DSN), чей хост совпадает с фактическим egress IP.
+
+    Сначала сравнение как строки (IP в списке), иначе через ``get_server_ip``.
+    Возвращает каноническую запись из списка или None.
+    """
+    ip = (egress_ip or "").strip()
+    if not ip or not servers:
+        return None
+    ip_l = ip.lower()
+    for raw in servers:
+        entry = (raw or "").strip()
+        if not entry:
+            continue
+        try:
+            h, _p = parse_address(entry)
+        except Exception:
+            continue
+        h_norm = h.strip()
+        if h_norm.startswith("[") and h_norm.endswith("]"):
+            h_norm = h_norm[1:-1]
+        if h_norm.lower() == ip_l:
+            return entry
+        resolved = get_server_ip(h)
+        if resolved and resolved.strip().lower() == ip_l:
+            return entry
+    return None
+
+
+def next_server_round_robin(servers: list[str], current: str | None) -> str | None:
+    """Следующий сервер по round-robin (следующий в списке после current)."""
+    if not servers:
+        return None
+    for i, s in enumerate(servers):
+        if host_ports_equal(s, current):
+            next_i = (i + 1) % len(servers)
+            return servers[next_i].strip()
+    return servers[0].strip() if servers else None
+
+
+def pick_failover_target(
+    servers: list[str],
+    current: str | None,
+    egress_ip: str | None,
+) -> tuple[str | None, str]:
+    """
+    Цель для смены endpoint: если egress IP есть в ``servers`` и это не current —
+    выровнять на него (``align_egress``); иначе следующий round-robin.
+    """
+    match = server_matching_egress(servers, egress_ip)
+    if match and not host_ports_equal(match, current):
+        return match.strip(), "align_egress"
+    nxt = next_server_round_robin(servers, current)
+    return (nxt.strip() if nxt else None), "round_robin"
+
+
 TCP_TIMEOUT = 5.0
 
 

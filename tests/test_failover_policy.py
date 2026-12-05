@@ -1,3 +1,8 @@
+from anet_switcher.checker import (
+    next_server_round_robin,
+    pick_failover_target,
+    server_matching_egress,
+)
 from anet_switcher.events import changes_client_endpoint, need_switch_for_policy, normalize_failover_policy
 
 
@@ -76,3 +81,46 @@ def test_client_native_same_criteria_as_egress_first_but_no_endpoint_change():
     )
     assert changes_client_endpoint("client_native") is False
     assert changes_client_endpoint("egress_first") is True
+
+
+def test_server_matching_egress_by_ip():
+    servers = [
+        "62.60.237.81:8443",
+        "113.30.152.217:8443",
+        "89.185.81.235:8443",
+    ]
+    assert server_matching_egress(servers, "113.30.152.217") == "113.30.152.217:8443"
+    assert server_matching_egress(servers, "10.0.0.1") is None
+    assert server_matching_egress(servers, None) is None
+    assert server_matching_egress([], "113.30.152.217") is None
+
+
+def test_pick_failover_align_egress_over_round_robin():
+    servers = [
+        "62.60.237.81:8443",
+        "113.30.152.217:8443",
+        "89.185.81.235:8443",
+    ]
+    # current = first; RR would go to second; egress is third → align to third
+    target, how = pick_failover_target(servers, "62.60.237.81:8443", "89.185.81.235")
+    assert how == "align_egress"
+    assert target == "89.185.81.235:8443"
+
+
+def test_pick_failover_round_robin_when_egress_not_in_pool():
+    servers = [
+        "62.60.237.81:8443",
+        "113.30.152.217:8443",
+        "89.185.81.235:8443",
+    ]
+    target, how = pick_failover_target(servers, "62.60.237.81:8443", "1.2.3.4")
+    assert how == "round_robin"
+    assert target == next_server_round_robin(servers, "62.60.237.81:8443")
+    assert target == "113.30.152.217:8443"
+
+
+def test_pick_failover_no_align_when_egress_is_current():
+    servers = ["62.60.237.81:8443", "113.30.152.217:8443"]
+    target, how = pick_failover_target(servers, "62.60.237.81:8443", "62.60.237.81")
+    assert how == "round_robin"
+    assert target == "113.30.152.217:8443"

@@ -33,7 +33,9 @@ from anet_switcher.checker import (
     get_server_ip,
     host_ports_equal,
     local_anet_client_install_report,
+    next_server_round_robin,
     parse_address,
+    pick_failover_target,
     read_client_toml,
     restart_anet_client,
     set_client_toml_address,
@@ -553,17 +555,6 @@ def _resolve_target_hosts(cfg: dict, requested: list[str] | None) -> tuple[list[
     return req, None
 
 
-def _next_server_round_robin(servers: list[str], current: str | None) -> str | None:
-    """Следующий сервер по round-robin (следующий в списке после current)."""
-    if not servers:
-        return None
-    for i, s in enumerate(servers):
-        if host_ports_equal(s, current):
-            next_i = (i + 1) % len(servers)
-            return servers[next_i].strip()
-    return servers[0].strip() if servers else None
-
-
 def _run_check_loop():
     with _state_lock:
         if _state.get("monitor_started_at") is None:
@@ -728,13 +719,28 @@ def _run_check_loop():
                     time.sleep(interval)
                     continue
 
-                next_addr = _next_server_round_robin(servers, current_address)
-                if not next_addr or next_addr == current_address:
+                # egress_first / switcher_full: если фактический egress уже в пуле —
+                # выровнять endpoint на него (не крутить blind round-robin).
+                next_addr, pick_how = pick_failover_target(
+                    servers,
+                    current_address,
+                    egress_ip if egress_ok else None,
+                )
+                if not next_addr or host_ports_equal(next_addr, current_address):
                     log.warning("Нет другого сервера для переключения")
                     with _state_lock:
                         _state["last_error"] = "нет другого сервера"
                     time.sleep(interval)
                     continue
+
+                reason_full = reason_str
+                if pick_how == "align_egress":
+                    reason_full = f"{reason_str}; align_egress→{next_addr}"
+                    log.info(
+                        "failover: egress %s ∈ servers — sync endpoint на %s (вместо round-robin)",
+                        egress_ip,
+                        next_addr,
+                    )
 
                 if set_client_toml_address(
                     client_toml,
@@ -742,19 +748,51 @@ def _run_check_loop():
                     servers_pool=servers,
                     dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
                 ):
-                    ok, msg = restart_anet_client(cfg)
-                    if ok:
+                    # Soft-align: туннель уже выходит через нужный IP (anet_ok) —
+                    # только правка client.toml, без restart.
+                    soft_align = pick_how == "align_egress" and anet_ok and egress_ok
+                    if soft_align:
                         with _state_lock:
                             _state["current_server"] = next_addr
                             _state["last_error"] = None
                             _state["egress_mismatch_streak"] = 0
                             _state["last_single_server_restart_at"] = time.time()
-                        _record_switch(cfg, current_address, next_addr, reason=reason_str)
-                        log.info("Переключено на %s, anet-client перезапущен", next_addr)
+                        _record_switch(cfg, current_address, next_addr, reason=reason_full)
+                        emit_event(
+                            "align_egress",
+                            True,
+                            {
+                                "from": current_address,
+                                "to": next_addr,
+                                "egress_ip": egress_ip,
+                                "policy": policy,
+                                "restart": False,
+                            },
+                            cfg=cfg,
+                        )
+                        log.info(
+                            "Endpoint синхронизирован с egress %s → %s (без restart)",
+                            egress_ip,
+                            next_addr,
+                        )
                     else:
-                        with _state_lock:
-                            _state["last_error"] = f"restart: {msg}"
-                        log.error("Не удалось перезапустить %s: %s", service_name, msg)
+                        ok, msg = restart_anet_client(cfg)
+                        if ok:
+                            with _state_lock:
+                                _state["current_server"] = next_addr
+                                _state["last_error"] = None
+                                _state["egress_mismatch_streak"] = 0
+                                _state["last_single_server_restart_at"] = time.time()
+                            _record_switch(cfg, current_address, next_addr, reason=reason_full)
+                            log.info(
+                                "Переключено на %s (%s), anet-client перезапущен",
+                                next_addr,
+                                pick_how,
+                            )
+                        else:
+                            with _state_lock:
+                                _state["last_error"] = f"restart: {msg}"
+                            log.error("Не удалось перезапустить %s: %s", service_name, msg)
                 else:
                     with _state_lock:
                         _state["last_error"] = "не удалось записать client.toml"
@@ -2041,7 +2079,7 @@ def switch_next():
         dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
     )
     current_address, _ = read_client_toml(client_toml)
-    next_addr = _next_server_round_robin(servers, current_address)
+    next_addr = next_server_round_robin(servers, current_address)
     if not next_addr:
         return JSONResponse({"ok": False, "error": "не удалось выбрать следующий сервер"}, status_code=400)
 

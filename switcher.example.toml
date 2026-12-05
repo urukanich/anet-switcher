@@ -185,7 +185,9 @@ github_download_timeout_sec = 300
 # anet_server_docker_project = "anet-server"
 
 # --- Политика failover (цикл проверки и POST /switch) ---
-# egress_first (default) — как сейчас: действие, если egress не совпал; или egress down и handshake плохой.
+# egress_first (default) — действие, если egress не совпал; или egress down и handshake плохой.
+#   Если egress IP есть в servers — sync endpoint на него (soft, без restart при живом ANet);
+#   иначе — следующий round-robin + restart.
 # switcher_full — жёстче: not anet_ok или egress не совпал → смена endpoint + restart.
 # client_native — критерии как egress_first, но только systemctl restart без правки client.toml;
 #   POST /switch в этом режиме отвечает 400. Env: ANET_FAILOVER_POLICY

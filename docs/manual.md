@@ -14,7 +14,7 @@
 
 | Политика | Когда нужно действие | Что делается |
 |----------|----------------------|--------------|
-| **`egress_first`** (default) | egress ≠ IP сервера; или egress недоступен **и** handshake плохой | следующий endpoint в `client.toml` + **`systemctl restart`** (при одном сервере — только restart) |
+| **`egress_first`** (default) | egress ≠ IP сервера; или egress недоступен **и** handshake плохой | если egress IP ∈ `servers` — sync на него (без restart при живом ANet); иначе следующий round-robin + restart (один сервер — только restart) |
 | **`switcher_full`** | `not anet_ok` **или** egress не совпадает | то же изменение `client.toml` + restart |
 | **`client_native`** | те же критерии, что у **`egress_first`** | **только** restart **без** смены endpoint (failover оставляет **anet-client** по своему **`[[servers]]`**); **POST /switch** → **400** |
 
@@ -377,7 +377,7 @@ uv run pytest
   1. Читается текущий endpoint из `client.toml` (первый `[[servers]].dsn` → `host:port`, иначе `[main] address`).
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если сработали основания по **`failover_policy`** (см. выше): при **`egress_first`** / **`switcher_full`** и **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер, выполняется `systemctl restart anet-client`. При **`client_native`** (или одном сервере) — только restart без смены endpoint.
+- Если сработали основания по **`failover_policy`** (см. выше): при **`egress_first`** / **`switcher_full`** и **нескольких** адресах в `servers` сначала ищется сервер с IP = фактический egress (типичный случай после native `[[servers]]` failover клиента) — endpoint в `client.toml` выравнивается на него; при живом ANet restart не делается. Если egress не из пула — следующий round-robin + restart. При **`client_native`** (или одном сервере) — только restart без смены endpoint.
 - Перезапуск без смены endpoint — не чаще чем раз в ~90 с.
 
 Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers` (кроме режима **`client_native`**, где failover ведёт сам клиент).

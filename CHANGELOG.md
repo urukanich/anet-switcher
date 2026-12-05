@@ -51,3 +51,4 @@
 
 - ROADMAP: deb-пакет снят с планов; пункты 2.1 / 3.1 / §6 отмечены сделанными
 - ROADMAP: Unix IPC **anet-client** снят с планов — failover/обогащение уже через egress, handshake, `/proc`/JSON
+- **`egress_first` / `switcher_full`**: при mismatch, если фактический egress ∈ `servers`, sync endpoint на него (без blind round-robin; soft без restart при живом ANet)
