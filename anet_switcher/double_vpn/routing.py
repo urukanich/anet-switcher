@@ -10,6 +10,7 @@ from typing import Any
 log = logging.getLogger("anet-switcher.double-vpn.routing")
 
 _COMMENT = "anet-switcher-double-vpn"
+_COMMENT_LAN = "anet-switcher-double-vpn-lan"
 
 
 def resolve_anet_iface(cfg: dict) -> str:
@@ -18,6 +19,14 @@ def resolve_anet_iface(cfg: dict) -> str:
         if v:
             return v
     return "anet-client"
+
+
+def resolve_lan_iface(cfg: dict) -> str:
+    """Физический/LAN iface для exclude_route_for (мимо ANet): иначе WG→eth0 без SNAT ломается."""
+    v = (cfg.get("double_vpn_lan_iface") or "").strip()
+    if v:
+        return v
+    return "eth0"
 
 
 def _run(cmd: list[str], check: bool = False) -> tuple[int, str, str]:
@@ -87,10 +96,27 @@ def _subnet_cidr(server_address: str) -> str:
     raise ValueError(f"нет IPv4 Address в {server_address!r}")
 
 
+def _ensure_iptables_rule(check_args: list[str]) -> dict[str, Any]:
+    """Идемпотентно: если ``iptables -C`` не находит правило — ``-A``."""
+    code, _, _ = _run(check_args)
+    if code == 0:
+        return {"step": " ".join(check_args[1:6]), "ok": True, "skipped": True}
+    add = list(check_args)
+    if "-C" in add:
+        add[add.index("-C")] = "-A"
+    code2, out2, err2 = _run(add)
+    return {"step": " ".join(add), "ok": code2 == 0, "stdout": out2, "stderr": err2, "rc": code2}
+
+
 def apply_nat(cfg: dict) -> dict[str, Any]:
-    """MASQUERADE + FORWARD (идемпотентно через comment / проверку)."""
+    """MASQUERADE + FORWARD (идемпотентно через comment / проверку).
+
+    Помимо WG→ANet нужен WG→LAN (eth0): anet ``exclude_route_for`` уводит трафик
+    с bridge на eth0, и без SNAT пакеты уходят с src 10.66.66.x → timeout у клиентов.
+    """
     wg = (cfg.get("double_vpn_iface") or "wg0").strip()
     anet = resolve_anet_iface(cfg)
+    lan = resolve_lan_iface(cfg)
     addr = (cfg.get("double_vpn_address") or "10.66.0.1/24").strip()
     subnet = _subnet_cidr(addr)
     steps: list[dict[str, Any]] = []
@@ -98,8 +124,7 @@ def apply_nat(cfg: dict) -> dict[str, Any]:
     fw = enable_ip_forward()
     steps.append({"step": "ip_forward", **fw})
 
-    # FORWARD wg → anet
-    for args in (
+    rules: list[list[str]] = [
         ["iptables", "-C", "FORWARD", "-i", wg, "-o", anet, "-j", "ACCEPT"],
         [
             "iptables",
@@ -133,29 +158,68 @@ def apply_nat(cfg: dict) -> dict[str, Any]:
             "-j",
             "MASQUERADE",
         ],
-    ):
-        code, _, _ = _run(args)
-        if code == 0:
-            steps.append({"step": " ".join(args[1:4]), "ok": True, "skipped": True})
-            continue
-        # replace -C with -A / -t nat -A
-        add = list(args)
-        if "-C" in add:
-            add[add.index("-C")] = "-A"
-        code2, out2, err2 = _run(add)
-        steps.append({"step": " ".join(add), "ok": code2 == 0, "stdout": out2, "stderr": err2, "rc": code2})
+    ]
+    if lan and lan not in (wg, anet):
+        rules.extend(
+            [
+                ["iptables", "-C", "FORWARD", "-i", wg, "-o", lan, "-j", "ACCEPT"],
+                [
+                    "iptables",
+                    "-C",
+                    "FORWARD",
+                    "-i",
+                    lan,
+                    "-o",
+                    wg,
+                    "-m",
+                    "state",
+                    "--state",
+                    "RELATED,ESTABLISHED",
+                    "-j",
+                    "ACCEPT",
+                ],
+                [
+                    "iptables",
+                    "-t",
+                    "nat",
+                    "-C",
+                    "POSTROUTING",
+                    "-s",
+                    subnet,
+                    "-o",
+                    lan,
+                    "-m",
+                    "comment",
+                    "--comment",
+                    _COMMENT_LAN,
+                    "-j",
+                    "MASQUERADE",
+                ],
+            ]
+        )
+
+    for args in rules:
+        steps.append(_ensure_iptables_rule(args))
 
     ok = all(s.get("ok", True) for s in steps)
-    return {"ok": ok, "wg_iface": wg, "anet_iface": anet, "subnet": subnet, "steps": steps}
+    return {
+        "ok": ok,
+        "wg_iface": wg,
+        "anet_iface": anet,
+        "lan_iface": lan,
+        "subnet": subnet,
+        "steps": steps,
+    }
 
 
 def remove_nat(cfg: dict) -> dict[str, Any]:
     wg = (cfg.get("double_vpn_iface") or "wg0").strip()
     anet = resolve_anet_iface(cfg)
+    lan = resolve_lan_iface(cfg)
     addr = (cfg.get("double_vpn_address") or "10.66.0.1/24").strip()
     subnet = _subnet_cidr(addr)
     steps: list[dict[str, Any]] = []
-    for args in (
+    rules: list[list[str]] = [
         ["iptables", "-D", "FORWARD", "-i", wg, "-o", anet, "-j", "ACCEPT"],
         [
             "iptables",
@@ -189,7 +253,46 @@ def remove_nat(cfg: dict) -> dict[str, Any]:
             "-j",
             "MASQUERADE",
         ],
-    ):
+    ]
+    if lan and lan not in (wg, anet):
+        rules.extend(
+            [
+                ["iptables", "-D", "FORWARD", "-i", wg, "-o", lan, "-j", "ACCEPT"],
+                [
+                    "iptables",
+                    "-D",
+                    "FORWARD",
+                    "-i",
+                    lan,
+                    "-o",
+                    wg,
+                    "-m",
+                    "state",
+                    "--state",
+                    "RELATED,ESTABLISHED",
+                    "-j",
+                    "ACCEPT",
+                ],
+                [
+                    "iptables",
+                    "-t",
+                    "nat",
+                    "-D",
+                    "POSTROUTING",
+                    "-s",
+                    subnet,
+                    "-o",
+                    lan,
+                    "-m",
+                    "comment",
+                    "--comment",
+                    _COMMENT_LAN,
+                    "-j",
+                    "MASQUERADE",
+                ],
+            ]
+        )
+    for args in rules:
         code, out, err = _run(args)
         steps.append(
             {
@@ -199,4 +302,10 @@ def remove_nat(cfg: dict) -> dict[str, Any]:
                 "stderr": err,
             }
         )
-    return {"ok": True, "steps": steps, "wg_iface": wg, "anet_iface": anet}
+    return {
+        "ok": True,
+        "steps": steps,
+        "wg_iface": wg,
+        "anet_iface": anet,
+        "lan_iface": lan,
+    }

@@ -161,6 +161,7 @@ github_download_timeout_sec = 300
 # double_vpn_endpoint_public = "vpn.example.com:64229"  # внешний Endpoint (?endpoint=public). Env: ANET_DOUBLE_VPN_ENDPOINT_PUBLIC
 # double_vpn_dns = "1.1.1.1"                      # можно "192.168.1.179,8.8.8.8"
 # double_vpn_anet_iface = "anet-client"            # fallback: client_stats_network_iface
+# double_vpn_lan_iface = "eth0"                    # MASQUERADE WG→LAN (для anet exclude_route_for у клиентов WG)
 # double_vpn_db = ""                              # default: <data_dir>/double-vpn.sqlite
 # double_vpn_data_dir = ""                        # default: рядом со state / /var/lib/.../double-vpn
 # double_vpn_autostart = false                    # поднять WG при старте API (нужны wireguard-tools)

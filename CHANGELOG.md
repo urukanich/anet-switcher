@@ -51,4 +51,6 @@
 
 - ROADMAP: deb-пакет снят с планов; пункты 2.1 / 3.1 / §6 отмечены сделанными
 - ROADMAP: Unix IPC **anet-client** снят с планов — failover/обогащение уже через egress, handshake, `/proc`/JSON
+- ROADMAP: Done-строки (align_egress, migrate); **`api_auth`** = ops; секция «Дальше» D.1–D.3 (DVPN multi-iface/провайдеры, образ свитчера)
 - **`egress_first` / `switcher_full`**: при mismatch, если фактический egress ∈ `servers`, sync endpoint на него (без blind round-robin; soft без restart при живом ANet)
+- Double VPN: MASQUERADE/FORWARD WG→LAN (`eth0`) — иначе `exclude_route_for` ломает клиентов за WG (HA/Sber и т.п.)

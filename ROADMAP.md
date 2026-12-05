@@ -7,15 +7,17 @@
 | **Платформа** | Ubuntu Server, **systemd**, один процесс **uvicorn** (`--workers 1`) — см. **docs/manual.md**. |
 | **Установка** | **`scripts/install-ubuntu.sh`** — см. **README** и **docs/manual.md**. |
 | **ANet ≥0.7** | Сделано: `[[servers]]`/`dsn`, frag-handshake, автодописывание блоков, API `host:port`. |
-| **События / failover** | Сделано: webhooks + кольцо + **GET /events**; **`failover_policy`** (egress + handshake). |
+| **События / failover** | Сделано: webhooks + кольцо + **GET /events**; **`failover_policy`**; grace/streak; **align_egress** (sync на фактический egress ∈ `servers`, soft без restart). |
 | **Метрики / обогащение** | Сделано: **`GET /status`**, **`/servers/status`**, **`/client/stats`**, **`/metrics/speed`** — без Unix IPC клиента. |
-| **Docker / UI** | Сделано: fat-container; remote **`server_runtime`** + migrate; кабинет **`/ui/`**. |
+| **Docker / UI** | Сделано: fat-container; remote **`server_runtime`** + migrate (+ compose probe / **`install_docker`**); host **`scripts/migrate-host-to-docker.sh`**; кабинет **`/ui/`**. |
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
-| **Double VPN** | Сделано (v1): WG → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint; **`POST /double-vpn/import`** (wg-quick); API + UI. Later: multi-iface, другие провайдеры. |
+| **Double VPN** | Сделано (v1): WG → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint; **`POST /double-vpn/import`** (wg-quick); API + UI. |
 
 Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
+
+**`api_auth`** — не пункт roadmap: достаточно включить в конфиге / env при выходе API за доверенный LAN (см. **SECURITY.md**).
 
 ---
 
@@ -25,6 +27,16 @@ Failover и обогащение API опираются на **egress IP**, **AN
 |---|------|--------|
 | Q.1 | **Coverage** | Floor CI **~38%** / факт **~43%**. Дальше: mocked маршруты **`main`**, handshake/process в **`checker`**, поднять `--cov-fail-under` ступенями. |
 | Q.2 | **SSH-моки** | Фикстуры вместо живого Paramiko: **`remote_ssh`**, **`server_bootstrap`**, **`server_configure`**, **`updates_apply`**, migrate — стабильные unit/API-тесты без нод. |
+
+---
+
+## Дальше (по желанию)
+
+| # | Тема | Кратко |
+|---|------|--------|
+| D.1 | **Double VPN multi-iface** | Несколько WG-интерфейсов / профилей на одном хосте (сейчас один `wg0`-контур). |
+| D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
+| D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь (сейчас — rsync + `docker compose build` на хосте; **`POST /updates/apply`** обновляет ANet-бинарники, не образ свитчера). |
 
 ---
 
