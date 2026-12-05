@@ -50,7 +50,8 @@ def enable_ip_forward() -> dict[str, Any]:
     """
     path = "/proc/sys/net/ipv4/ip_forward"
     try:
-        cur = open(path, encoding="utf-8").read().strip()
+        with open(path, encoding="utf-8") as f:
+            cur = f.read().strip()
         if cur == "1":
             return {"ok": True, "stdout": "already 1", "stderr": "", "rc": 0, "via": "proc"}
     except OSError as e:
@@ -65,7 +66,8 @@ def enable_ip_forward() -> dict[str, Any]:
     try:
         with open(path, "w", encoding="utf-8") as f:
             f.write("1\n")
-        got = open(path, encoding="utf-8").read().strip()
+        with open(path, encoding="utf-8") as f:
+            got = f.read().strip()
         ok = got == "1"
         return {
             "ok": ok,
