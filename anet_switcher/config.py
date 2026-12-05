@@ -123,6 +123,17 @@ def load_config() -> dict:
         "event_webhook_urls": [],
         "event_webhook_timeout_sec": float(os.environ.get("ANET_EVENT_WEBHOOK_TIMEOUT", "5")),
         "event_history_max": int(os.environ.get("ANET_EVENT_HISTORY_MAX", "100")),
+        "double_vpn_enabled": os.environ.get("ANET_DOUBLE_VPN", "").lower() in ("1", "true", "yes"),
+        "double_vpn_provider": (os.environ.get("ANET_DOUBLE_VPN_PROVIDER", "wireguard").strip().lower() or "wireguard"),
+        "double_vpn_iface": (os.environ.get("ANET_DOUBLE_VPN_IFACE", "wg0").strip() or "wg0"),
+        "double_vpn_listen_port": int(os.environ.get("ANET_DOUBLE_VPN_PORT", "51820")),
+        "double_vpn_address": (os.environ.get("ANET_DOUBLE_VPN_ADDRESS", "10.66.0.1/24").strip() or "10.66.0.1/24"),
+        "double_vpn_endpoint": os.environ.get("ANET_DOUBLE_VPN_ENDPOINT", "").strip(),
+        "double_vpn_dns": os.environ.get("ANET_DOUBLE_VPN_DNS", "").strip(),
+        "double_vpn_anet_iface": os.environ.get("ANET_DOUBLE_VPN_ANET_IFACE", "").strip(),
+        "double_vpn_db": os.environ.get("ANET_DOUBLE_VPN_DB", "").strip(),
+        "double_vpn_data_dir": os.environ.get("ANET_DOUBLE_VPN_DATA_DIR", "").strip(),
+        "double_vpn_autostart": os.environ.get("ANET_DOUBLE_VPN_AUTOSTART", "").lower() in ("1", "true", "yes"),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -300,6 +311,28 @@ def load_config() -> dict:
         raw["event_webhook_timeout_sec"] = float(data["event_webhook_timeout_sec"])
     if "event_history_max" in data:
         raw["event_history_max"] = int(data["event_history_max"])
+    if "double_vpn_enabled" in data:
+        raw["double_vpn_enabled"] = _as_bool(data["double_vpn_enabled"])
+    if "double_vpn_provider" in data and str(data["double_vpn_provider"]).strip():
+        raw["double_vpn_provider"] = str(data["double_vpn_provider"]).strip().lower()
+    if "double_vpn_iface" in data and str(data["double_vpn_iface"]).strip():
+        raw["double_vpn_iface"] = str(data["double_vpn_iface"]).strip()
+    if "double_vpn_listen_port" in data:
+        raw["double_vpn_listen_port"] = int(data["double_vpn_listen_port"])
+    if "double_vpn_address" in data and str(data["double_vpn_address"]).strip():
+        raw["double_vpn_address"] = str(data["double_vpn_address"]).strip()
+    if "double_vpn_endpoint" in data:
+        raw["double_vpn_endpoint"] = str(data["double_vpn_endpoint"]).strip()
+    if "double_vpn_dns" in data:
+        raw["double_vpn_dns"] = str(data["double_vpn_dns"]).strip()
+    if "double_vpn_anet_iface" in data:
+        raw["double_vpn_anet_iface"] = str(data["double_vpn_anet_iface"]).strip()
+    if "double_vpn_db" in data:
+        raw["double_vpn_db"] = str(data["double_vpn_db"]).strip()
+    if "double_vpn_data_dir" in data:
+        raw["double_vpn_data_dir"] = str(data["double_vpn_data_dir"]).strip()
+    if "double_vpn_autostart" in data:
+        raw["double_vpn_autostart"] = _as_bool(data["double_vpn_autostart"])
 
     # Нормализация failover_policy
     fp = (raw.get("failover_policy") or "egress_first").strip().lower()
@@ -324,5 +357,19 @@ def load_config() -> dict:
         sp = (raw.get("state_persistence_path") or "").strip()
         if sp:
             raw["anet_server_config_db"] = str(Path(sp).parent / "anet-server-config.sqlite")
+
+    dvp = (raw.get("double_vpn_provider") or "wireguard").strip().lower()
+    if dvp not in ("wireguard", "wg"):
+        dvp = "wireguard"
+    raw["double_vpn_provider"] = "wireguard"
+
+    if not (raw.get("double_vpn_data_dir") or "").strip():
+        sp = (raw.get("state_persistence_path") or "").strip()
+        if sp:
+            raw["double_vpn_data_dir"] = str(Path(sp).parent / "double-vpn")
+        else:
+            raw["double_vpn_data_dir"] = "/var/lib/anet-switcher/double-vpn"
+    if not (raw.get("double_vpn_db") or "").strip():
+        raw["double_vpn_db"] = str(Path(raw["double_vpn_data_dir"]) / "double-vpn.sqlite")
 
     return raw

@@ -104,6 +104,7 @@ if [[ "$INSTALL_APT" == 1 ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y --no-install-recommends python3 python3-venv
+  # Double VPN (опционально): sudo apt-get install -y wireguard-tools
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then

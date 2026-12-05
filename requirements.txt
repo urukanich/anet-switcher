@@ -24,6 +24,8 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     #   pynacl
 click==8.5.1
     # via uvicorn
+colorama==0.4.6 ; sys_platform == 'win32'
+    # via qrcode
 cryptography==51.0.1
     # via
     #   anet-switcher
@@ -56,6 +58,10 @@ packaging==26.4
     # via anet-switcher
 paramiko==5.1.0
     # via anet-switcher
+pillow==12.3.0 ; python_full_version < '3.11'
+    # via qrcode
+pillow==13.0.0 ; python_full_version >= '3.11'
+    # via qrcode
 pycparser==3.11 ; python_full_version < '3.11' and implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
 pycparser==3.12 ; python_full_version >= '3.11' and implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
@@ -72,6 +78,8 @@ python-dotenv==1.2.4
     # via uvicorn
 pyyaml==6.0.4
     # via uvicorn
+qrcode==8.2
+    # via anet-switcher
 starlette==1.7.0 ; python_full_version < '3.11'
     # via fastapi
 starlette==1.10.0 ; python_full_version >= '3.11'

@@ -41,6 +41,7 @@ from anet_switcher.checker import (
 from anet_switcher.client_stats import build_client_stats_report
 from anet_switcher.config import load_config
 from anet_switcher.config_import import import_client_toml_from_path, import_server_toml_from_host
+from anet_switcher.double_vpn import service as double_vpn_service
 from anet_switcher.events import (
     changes_client_endpoint,
     configure_event_history,
@@ -137,6 +138,7 @@ async def lifespan(app: FastAPI):
         )
     else:
         log.info("Список серверов пуст — фоновые проверки не запущены")
+    double_vpn_service.maybe_autostart(cfg)
     yield
     # shutdown: daemon-поток завершится с процессом
 
@@ -155,6 +157,10 @@ app = FastAPI(
             "bootstrap — первичная установка (anet_server_bootstrap_enabled); SQLite: шаблоны, группы хостов, audit",
         },
         {"name": "switcher", "description": "Состояние round-robin и принудительное переключение клиента"},
+        {
+            "name": "double-vpn",
+            "description": "Outer WireGuard на хосте свитчера → трафик через ANet (double_vpn_enabled)",
+        },
     ],
 )
 
@@ -362,6 +368,25 @@ class MigrateToDockerBody(BaseModel):
     )
     dry_run: bool = Field(False, description="true: только план без изменений на нодах")
     confirm: bool = Field(False, description="При api_dangerous_post_confirm — явное подтверждение")
+
+
+class DoubleVpnPeerBody(BaseModel):
+    name: str = Field(..., description="Уникальное имя peer")
+    address: str | None = Field(None, description="Опционально host/32 в подсети WG; иначе авто")
+    confirm: bool = Field(False, description="При api_dangerous_post_confirm")
+
+
+class DoubleVpnImportBody(BaseModel):
+    conf_path: str | None = Field(
+        None,
+        description="Путь к серверному wg-quick conf на хосте (напр. /etc/wireguard/wg0.conf)",
+    )
+    conf_text: str | None = Field(None, description="Текст wg0.conf целиком (альтернатива conf_path)")
+    replace_peers: bool = Field(
+        False,
+        description="true — очистить peers в SQLite перед импортом (полная миграция)",
+    )
+    confirm: bool = Field(False, description="При api_dangerous_post_confirm")
 
 
 class ServerBootstrapBody(BaseModel):
@@ -1723,10 +1748,140 @@ def status(
     s["failover_policy"] = policy
     s["client_runtime"] = cfg.get("client_runtime") or "systemd"
     s["server_runtime"] = cfg.get("server_runtime") or "systemd"
+    s["double_vpn_enabled"] = bool(cfg.get("double_vpn_enabled"))
     s["local_anet_client"] = local_anet_client_install_report(cfg)
     if include_speed:
         s["speed"] = build_speed_report(cfg)
     return JSONResponse(s)
+
+
+@app.get("/double-vpn/status", tags=["double-vpn"])
+def double_vpn_status():
+    cfg = load_config()
+    out = double_vpn_service.status(cfg)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    return out
+
+
+@app.post("/double-vpn/start", tags=["double-vpn"])
+def double_vpn_start(body: dict | None = Body(default=None)):
+    cfg = load_config()
+    out = double_vpn_service.start(cfg)
+    emit_event("double_vpn", bool(out.get("ok")), {"action": "start", "error": out.get("error")}, cfg=cfg)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 500)
+
+
+@app.post("/double-vpn/stop", tags=["double-vpn"])
+def double_vpn_stop(body: dict | None = Body(default=None)):
+    cfg = load_config()
+    out = double_vpn_service.stop(cfg)
+    emit_event("double_vpn", bool(out.get("ok")), {"action": "stop", "error": out.get("error")}, cfg=cfg)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 500)
+
+
+@app.get("/double-vpn/peers", tags=["double-vpn"])
+def double_vpn_peers_list():
+    cfg = load_config()
+    out = double_vpn_service.list_peers(cfg)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    return out
+
+
+@app.post("/double-vpn/peers", tags=["double-vpn"])
+def double_vpn_peers_create(body: DoubleVpnPeerBody):
+    cfg = load_config()
+    out = double_vpn_service.create_peer(cfg, body.name, body.address)
+    emit_event(
+        "double_vpn_peer",
+        bool(out.get("ok")),
+        {"action": "create", "name": body.name, "error": out.get("error")},
+        cfg=cfg,
+    )
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    if out.get("error_code") == "peer_exists":
+        return JSONResponse(out, status_code=409)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
+@app.post("/double-vpn/import", tags=["double-vpn"])
+def double_vpn_import(body: DoubleVpnImportBody):
+    """Импорт server key + peers из wg-quick conf. Клиентские .conf не меняются (нужны тот же pubkey/PSK/порт)."""
+    cfg = load_config()
+    if not (body.conf_path or "").strip() and not (body.conf_text or "").strip():
+        return JSONResponse(
+            {"ok": False, "error": "укажите conf_path или conf_text"},
+            status_code=400,
+        )
+    out = double_vpn_service.import_wg_quick(
+        cfg,
+        conf_text=(body.conf_text or None),
+        conf_path=(body.conf_path or None),
+        replace_peers=bool(body.replace_peers),
+    )
+    emit_event(
+        "double_vpn",
+        bool(out.get("ok")),
+        {
+            "action": "import",
+            "peer_count": out.get("peer_count"),
+            "error": out.get("error"),
+            "source_path": out.get("source_path"),
+        },
+        cfg=cfg,
+    )
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    return JSONResponse(out, status_code=200 if out.get("ok") else 400)
+
+
+@app.get("/double-vpn/peers/{peer_id}/config", tags=["double-vpn"])
+def double_vpn_peer_config(peer_id: int):
+    cfg = load_config()
+    out = double_vpn_service.peer_config_text(cfg, peer_id)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    if not out.get("ok"):
+        return JSONResponse(out, status_code=404 if "не найден" in (out.get("error") or "") else 400)
+    return Response(
+        content=out["config"],
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="peer-{peer_id}.conf"'},
+    )
+
+
+@app.get("/double-vpn/peers/{peer_id}/qr", tags=["double-vpn"])
+def double_vpn_peer_qr(peer_id: int):
+    cfg = load_config()
+    out = double_vpn_service.peer_config_qr_png(cfg, peer_id)
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    if not out.get("ok"):
+        return JSONResponse(out, status_code=400)
+    return Response(content=out["png"], media_type="image/png")
+
+
+@app.delete("/double-vpn/peers/{peer_id}", tags=["double-vpn"])
+def double_vpn_peer_delete(peer_id: int):
+    cfg = load_config()
+    out = double_vpn_service.delete_peer(cfg, peer_id)
+    emit_event(
+        "double_vpn_peer",
+        bool(out.get("ok")),
+        {"action": "delete", "peer_id": peer_id, "error": out.get("error")},
+        cfg=cfg,
+    )
+    if out.get("error_code") == "double_vpn_disabled":
+        return JSONResponse(out, status_code=403)
+    if out.get("error_code") == "not_found":
+        return JSONResponse(out, status_code=404)
+    return out
 
 
 @app.get("/events", tags=["general"])

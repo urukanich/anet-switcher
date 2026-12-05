@@ -80,6 +80,17 @@ def base_cfg(tmp_path):
         "server_runtime": "systemd",
         "anet_server_compose_dir": str(tmp_path / "server" / "compose"),
         "anet_server_docker_project": "anet-server",
+        "double_vpn_enabled": False,
+        "double_vpn_provider": "wireguard",
+        "double_vpn_iface": "wg0",
+        "double_vpn_listen_port": 51820,
+        "double_vpn_address": "10.66.0.1/24",
+        "double_vpn_endpoint": "vpn.example.com:51820",
+        "double_vpn_dns": "1.1.1.1",
+        "double_vpn_anet_iface": "anet-client",
+        "double_vpn_db": str(tmp_path / "double-vpn.sqlite"),
+        "double_vpn_data_dir": str(tmp_path / "double-vpn"),
+        "double_vpn_autostart": False,
     }
 
 

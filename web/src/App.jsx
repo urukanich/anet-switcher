@@ -79,6 +79,12 @@ function Login({ onOk }) {
 }
 
 function Shell({ children, onLogout }) {
+  const [doubleVpn, setDoubleVpn] = useState(false);
+  useEffect(() => {
+    api("/status")
+      .then((s) => setDoubleVpn(!!s.double_vpn_enabled))
+      .catch(() => setDoubleVpn(false));
+  }, []);
   return (
     <div className="shell">
       <aside className="nav">
@@ -95,6 +101,7 @@ function Shell({ children, onLogout }) {
           <NavLink to="/bootstrap">Bootstrap</NavLink>
           <NavLink to="/configure">Configure</NavLink>
           <NavLink to="/migrate">Migrate Docker</NavLink>
+          {doubleVpn ? <NavLink to="/double-vpn">Double VPN</NavLink> : null}
         </nav>
         <div className="row" style={{ marginTop: "1.5rem" }}>
           <button type="button" onClick={onLogout}>
@@ -580,6 +587,221 @@ function Migrate({ show }) {
   );
 }
 
+function DoubleVpn({ show }) {
+  const [st, setSt] = useState(null);
+  const [disabled, setDisabled] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [qrUrl, setQrUrl] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const s = await api("/double-vpn/status");
+      setSt(s);
+      setDisabled(false);
+    } catch (ex) {
+      if (ex.status === 403) {
+        setDisabled(true);
+        setSt(ex.data || { error: ex.message });
+      } else throw ex;
+    }
+  }, []);
+
+  useEffect(() => {
+    load().catch((e) => show(e.message, "err"));
+  }, [load, show]);
+
+  async function startStop(action) {
+    setBusy(true);
+    try {
+      await api(`/double-vpn/${action}`, { method: "POST", body: "{}" });
+      show(action === "start" ? "WireGuard запущен" : "WireGuard остановлен");
+      await load();
+    } catch (ex) {
+      show(ex.message, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addPeer(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const out = await api("/double-vpn/peers", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      show(`Peer ${out.peer?.name || name} создан`);
+      setName("");
+      await load();
+    } catch (ex) {
+      show(ex.message, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(id) {
+    if (!window.confirm(`Удалить peer #${id}?`)) return;
+    setBusy(true);
+    try {
+      await api(`/double-vpn/peers/${id}`, { method: "DELETE" });
+      show("Peer удалён");
+      setQrUrl(null);
+      await load();
+    } catch (ex) {
+      show(ex.message, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function downloadConfig(id) {
+    const a = getAuth();
+    const headers = {};
+    if (a.token) headers.Authorization = `Bearer ${a.token}`;
+    else if (a.basic) headers.Authorization = `Basic ${a.basic}`;
+    fetch(`/double-vpn/peers/${id}/config`, { headers })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(await r.text());
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `peer-${id}.conf`;
+        link.click();
+        URL.revokeObjectURL(url);
+      })
+      .catch((ex) => show(ex.message || "config error", "err"));
+  }
+
+  function showQr(id) {
+    const a = getAuth();
+    const headers = {};
+    if (a.token) headers.Authorization = `Bearer ${a.token}`;
+    else if (a.basic) headers.Authorization = `Basic ${a.basic}`;
+    fetch(`/double-vpn/peers/${id}/qr`, { headers })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(await r.text());
+        return r.blob();
+      })
+      .then((blob) => {
+        if (qrUrl) URL.revokeObjectURL(qrUrl);
+        setQrUrl(URL.createObjectURL(blob));
+      })
+      .catch((ex) => show(ex.message || "QR error", "err"));
+  }
+
+  if (disabled) {
+    return (
+      <div>
+        <h1>Double VPN</h1>
+        <p className="lead muted">
+          Выключено (<code>double_vpn_enabled</code> / <code>ANET_DOUBLE_VPN</code>). Outer WireGuard → выход через
+          ANet.
+        </p>
+      </div>
+    );
+  }
+
+  const peers = st?.peers || [];
+
+  return (
+    <div>
+      <h1>Double VPN</h1>
+      <p className="lead">Клиенты входят по WireGuard; наружу — через ANet на этом хосте.</p>
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "0.75rem" }}>
+          <div>
+            <div>
+              <strong>{st?.iface || "wg0"}</strong>{" "}
+              <span className="muted">{st?.up ? "UP" : "DOWN"}</span>
+            </div>
+            <div className="muted" style={{ fontSize: "0.85rem" }}>
+              port {st?.listen_port} · {st?.address} · endpoint {st?.endpoint || "—"} · anet {st?.anet_iface}
+            </div>
+          </div>
+          <div className="row">
+            <button type="button" className="primary" disabled={busy} onClick={() => startStop("start")}>
+              Start
+            </button>
+            <button type="button" disabled={busy} onClick={() => startStop("stop")}>
+              Stop
+            </button>
+            <button type="button" disabled={busy} onClick={() => load().catch((e) => show(e.message, "err"))}>
+              Refresh
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <h2 style={{ marginTop: "1.5rem" }}>Peers</h2>
+      <form className="row" onSubmit={addPeer} style={{ gap: "0.5rem", marginBottom: "1rem" }}>
+        <input
+          placeholder="имя peer"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          style={{ minWidth: "12rem" }}
+        />
+        <button className="primary" type="submit" disabled={busy || !name.trim()}>
+          Add peer
+        </button>
+      </form>
+
+      <table className="table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Address</th>
+            <th>Handshake</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {peers.map((p) => (
+            <tr key={p.id}>
+              <td>{p.id}</td>
+              <td>{p.name}</td>
+              <td>
+                <code>{p.address}</code>
+              </td>
+              <td className="muted">{p.latest_handshake || "—"}</td>
+              <td className="row">
+                <button type="button" onClick={() => downloadConfig(p.id)}>
+                  .conf
+                </button>
+                <button type="button" onClick={() => showQr(p.id)}>
+                  QR
+                </button>
+                <button type="button" onClick={() => revoke(p.id)}>
+                  Revoke
+                </button>
+              </td>
+            </tr>
+          ))}
+          {!peers.length ? (
+            <tr>
+              <td colSpan={5} className="muted">
+                Нет peers
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+      {qrUrl ? (
+        <div className="card" style={{ marginTop: "1rem", maxWidth: "16rem" }}>
+          <img src={qrUrl} alt="WireGuard QR" style={{ width: "100%", height: "auto" }} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function App() {
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -620,6 +842,7 @@ export default function App() {
         <Route path="/bootstrap" element={<Bootstrap show={show} />} />
         <Route path="/configure" element={<Configure show={show} />} />
         <Route path="/migrate" element={<Migrate show={show} />} />
+        <Route path="/double-vpn" element={<DoubleVpn show={show} />} />
       </Routes>
     </Shell>
   );

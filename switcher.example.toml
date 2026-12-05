@@ -142,6 +142,30 @@ github_download_timeout_sec = 300
 # Доверять X-Forwarded-For только за своим reverse proxy (иначе спуф). Env: ANET_TRUST_X_FORWARDED_FOR
 # api_trust_x_forwarded_for = false
 
+# --- Double VPN (WireGuard на хосте свитчера → выход через ANet) ---
+# Клиенты подключаются к wg0; трафик NAT на ANet TUN. На remote ANet-нодах WG не ставится.
+# Env: ANET_DOUBLE_VPN, ANET_DOUBLE_VPN_PROVIDER, ANET_DOUBLE_VPN_IFACE, ANET_DOUBLE_VPN_PORT,
+#      ANET_DOUBLE_VPN_ADDRESS, ANET_DOUBLE_VPN_ENDPOINT, ANET_DOUBLE_VPN_DNS,
+#      ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_DB, ANET_DOUBLE_VPN_DATA_DIR,
+#      ANET_DOUBLE_VPN_AUTOSTART
+# double_vpn_enabled = false
+# double_vpn_provider = "wireguard"
+# double_vpn_iface = "wg0"
+# double_vpn_listen_port = 51820
+# double_vpn_address = "10.66.0.1/24"             # можно CSV: "10.66.66.1/24,fd42:42:42::1/64"
+# double_vpn_endpoint = "vpn.example.com:51820"   # обязательно для .conf / QR; при миграции — тот же host:port
+# double_vpn_dns = "1.1.1.1"                      # можно "192.168.1.179,8.8.8.8"
+# double_vpn_anet_iface = "anet-client"            # fallback: client_stats_network_iface
+# double_vpn_db = ""                              # default: <data_dir>/double-vpn.sqlite
+# double_vpn_data_dir = ""                        # default: рядом со state / /var/lib/.../double-vpn
+# double_vpn_autostart = false                    # поднять WG при старте API (нужны wireguard-tools)
+# Миграция с wg-quick@wg0 без смены клиентских .conf:
+#   1) double_vpn_enabled=true; address/port/endpoint как в /etc/wireguard/wg0.conf
+#   2) POST /double-vpn/import {"conf_path":"/etc/wireguard/wg0.conf","replace_peers":true}
+#   3) systemctl disable --now wg-quick@wg0
+#   4) POST /double-vpn/start
+# Импорт сохраняет server PrivateKey (+ pubkey), peers PublicKey/PSK/AllowedIPs.
+
 # --- Runtime локального anet-client ---
 # systemd (default на хосте) | process (Docker fat-container / без systemd).
 # Env: ANET_CLIENT_RUNTIME. PID-файл: anet_client_pid_file / ANET_CLIENT_PID_FILE

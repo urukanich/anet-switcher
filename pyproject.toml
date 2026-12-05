@@ -20,6 +20,7 @@ dependencies = [
   "tomli-w>=1.0.0",
   "paramiko>=3.4.0",
   "packaging>=23.0",
+  "qrcode[pil]>=7.4.0",
 ]
 
 [project.urls]

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Толстый контейнер: anet-client (process) + uvicorn (foreground).
+# Double VPN (WireGuard): при ANET_DOUBLE_VPN=1 и ANET_DOUBLE_VPN_AUTOSTART=1
+# интерфейс поднимает lifespan приложения (нужны wireguard-tools, NET_ADMIN).
 set -euo pipefail
 
 export ANET_CLIENT_RUNTIME="${ANET_CLIENT_RUNTIME:-process}"

@@ -32,6 +32,8 @@
 - **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**
 - Audit/events: поле **`actor`**; семантика server.toml при configure; **`POST /servers/configure/rollback`**
 - Расширенный pytest suite (config/auth/db/stats/helpers); coverage floor CI **38%** (~40% сейчас)
+- **Double VPN** (WireGuard v1): outer WG на хосте → NAT на ANet; **`/double-vpn/*`**, peers `.conf`/QR, UI, `wireguard-tools` в Docker
+- Double VPN: PSK, dual-stack Address, **`POST /double-vpn/import`** из wg-quick conf (миграция без смены клиентских `.conf`)
 
 ### Fixed
 

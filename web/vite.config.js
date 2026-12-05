@@ -19,6 +19,8 @@ export default defineConfig({
       "/client": "http://127.0.0.1:8765",
       "/metrics": "http://127.0.0.1:8765",
       "/stats": "http://127.0.0.1:8765",
+      "/double-vpn": "http://127.0.0.1:8765",
+      "/backup": "http://127.0.0.1:8765",
     },
   },
 });

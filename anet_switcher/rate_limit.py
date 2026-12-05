@@ -30,16 +30,12 @@ DANGEROUS_POST_PATHS = frozenset(
         "/servers/restart",
         "/servers/exec",
         "/backup",
+        "/double-vpn/start",
+        "/double-vpn/stop",
+        "/double-vpn/peers",
+        "/double-vpn/import",
     }
 )
-
-
-def _as_bool(v) -> bool:
-    if isinstance(v, bool):
-        return v
-    if isinstance(v, str):
-        return v.strip().lower() in ("1", "true", "yes", "on")
-    return bool(v)
 
 
 def is_dangerous_post_path(path: str) -> bool:
@@ -51,7 +47,18 @@ def is_dangerous_post_path(path: str) -> bool:
         tail = p.rsplit("/", 1)[-1]
         if tail in ("stop", "start", "restart", "exec"):
             return True
+    # DELETE peer treated via POST confirm middleware only for POST; DELETE separate
+    if p.startswith("/double-vpn/peers/") and p.count("/") >= 3:
+        return True
     return False
+
+
+def _as_bool(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
 
 
 def _client_key(request: Request, cfg: dict) -> str:

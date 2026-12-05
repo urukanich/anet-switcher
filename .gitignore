@@ -19,3 +19,4 @@ client.toml
 *.sqlite
 *.sqlite3
 .DS_Store
+web/node_modules/
