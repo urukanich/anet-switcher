@@ -11,7 +11,13 @@ from typing import Any
 
 from anet_switcher.double_vpn import import_wg, store
 from anet_switcher.double_vpn.providers.base import DoubleVpnProvider
-from anet_switcher.double_vpn.routing import apply_nat, remove_nat, resolve_anet_iface
+from anet_switcher.double_vpn.routing import (
+    apply_nat,
+    apply_wg_endpoint_routing,
+    remove_nat,
+    remove_wg_endpoint_routing,
+    resolve_anet_iface,
+)
 
 log = logging.getLogger("anet-switcher.double-vpn.wg")
 
@@ -325,12 +331,18 @@ class WireGuardProvider(DoubleVpnProvider):
         nat = apply_nat(cfg)
         steps.append({"step": "nat", "ok": nat.get("ok"), "detail": nat})
 
+        # Replies to mobile/LTE peers must leave via LAN, not ANet TUN.
+        ep = apply_wg_endpoint_routing(cfg)
+        steps.append({"step": "wg_endpoint_routing", "ok": ep.get("ok"), "detail": ep})
+
         ok = all(s.get("ok", True) for s in steps)
         return {"ok": ok, "iface": iface, "steps": steps, "status": self.status(cfg)}
 
     def stop(self, cfg: dict) -> dict[str, Any]:
         iface = _iface(cfg)
         steps: list[dict[str, Any]] = []
+        ep = remove_wg_endpoint_routing(cfg)
+        steps.append({"step": "wg_endpoint_routing_remove", "ok": True, "detail": ep})
         nat = remove_nat(cfg)
         steps.append({"step": "nat_remove", "ok": True, "detail": nat})
         if _iface_exists(iface):

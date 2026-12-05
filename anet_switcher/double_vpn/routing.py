@@ -11,6 +11,7 @@ log = logging.getLogger("anet-switcher.double-vpn.routing")
 
 _COMMENT = "anet-switcher-double-vpn"
 _COMMENT_LAN = "anet-switcher-double-vpn-lan"
+_COMMENT_ALTPORT = "anet-switcher-double-vpn-altport"
 
 
 def resolve_anet_iface(cfg: dict) -> str:
@@ -27,6 +28,242 @@ def resolve_lan_iface(cfg: dict) -> str:
     if v:
         return v
     return "eth0"
+
+
+def resolve_lan_gateway(cfg: dict) -> str | None:
+    """IPv4 gateway на LAN iface (dhcp default), даже если default через ANet перекрыт /1."""
+    lan = resolve_lan_iface(cfg)
+    _code, out, _err = _run(["ip", "-4", "route", "show", "dev", lan])
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "default" and "via" in parts:
+            return parts[parts.index("via") + 1]
+    _code, out, _err = _run(["ip", "-4", "route", "show", "default"])
+    for line in (out or "").splitlines():
+        if f"dev {lan}" in line and "via" in line:
+            parts = line.split()
+            return parts[parts.index("via") + 1]
+    return None
+
+
+def _fwmark(cfg: dict) -> int:
+    try:
+        return int(cfg.get("double_vpn_fwmark") or 51820)
+    except (TypeError, ValueError):
+        return 51820
+
+
+def apply_wg_endpoint_routing(cfg: dict) -> dict[str, Any]:
+    """
+    Ответы WireGuard пирам (LTE и т.п.) не должны уходить в ANet TUN.
+
+    anet-client ставит 0.0.0.0/1+128/1 → без fwmark reply на 178.x идёт в VPN и handshake срывается.
+    Как у wg-quick: mark на wg0 + отдельная table с default через LAN gateway.
+    """
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    lan = resolve_lan_iface(cfg)
+    gw = resolve_lan_gateway(cfg)
+    mark = _fwmark(cfg)
+    table = str(mark)
+    steps: list[dict[str, Any]] = []
+
+    c, o, e = _run(["wg", "set", wg, "fwmark", str(mark)])
+    steps.append({"step": "wg_fwmark", "ok": c == 0, "stderr": e, "stdout": o, "mark": mark})
+    if c != 0:
+        return {"ok": False, "error": e or o or "wg set fwmark failed", "steps": steps}
+
+    if gw:
+        c, o, e = _run(["ip", "route", "replace", "default", "via", gw, "dev", lan, "table", table])
+    else:
+        c, o, e = _run(["ip", "route", "replace", "default", "dev", lan, "table", table])
+    steps.append({"step": "route_default_table", "ok": c == 0, "stderr": e, "gateway": gw, "lan": lan})
+
+    # LAN connected route in the same table (return to LAN peers / hairpin)
+    _c2, lan_routes, _ = _run(["ip", "-4", "route", "show", "dev", lan, "scope", "link"])
+    for line in (lan_routes or "").splitlines():
+        parts = line.split()
+        if not parts or parts[0] == "default":
+            continue
+        # e.g. 192.168.1.0/24 proto kernel scope link src ...
+        dest = parts[0]
+        if "/" in dest or dest.replace(".", "").isdigit():
+            c3, _, e3 = _run(["ip", "route", "replace", dest, "dev", lan, "table", table])
+            steps.append({"step": f"route_link {dest}", "ok": c3 == 0, "stderr": e3})
+
+    _cr, rules, _ = _run(["ip", "rule", "show"])
+    want = f"fwmark {hex(mark)}"
+    want2 = f"fwmark {mark}"
+    if want not in (rules or "") and want2 not in (rules or "") and f"0x{mark:x}" not in (rules or "").lower():
+        c, o, e = _run(["ip", "rule", "add", "fwmark", str(mark), "lookup", table, "priority", "100"])
+        steps.append({"step": "ip_rule_fwmark", "ok": c == 0, "stderr": e})
+    else:
+        steps.append({"step": "ip_rule_fwmark", "ok": True, "skipped": True})
+
+    # Optional: WAN UDP alt port → WG listen (carriers often allow 443, block 64229).
+    alt = apply_wg_alt_port_redirect(cfg)
+    steps.append({"step": "alt_port_redirect", "ok": alt.get("ok", True), "detail": alt})
+
+    # verify
+    probe_ip = "1.1.1.1"
+    cv, ov, ev = _run(["ip", "route", "get", probe_ip, "mark", str(mark)])
+    via_lan = lan in (ov or "") and "anet-client" not in (ov or "")
+    steps.append({"step": "verify_mark_route", "ok": cv == 0 and via_lan, "stdout": ov, "stderr": ev})
+
+    ok = all(s.get("ok", True) for s in steps)
+    return {
+        "ok": ok,
+        "fwmark": mark,
+        "table": table,
+        "lan_iface": lan,
+        "gateway": gw,
+        "steps": steps,
+    }
+
+
+def _listen_port(cfg: dict) -> int:
+    try:
+        return int(cfg.get("double_vpn_listen_port") or 51820)
+    except (TypeError, ValueError):
+        return 51820
+
+
+def _alt_ports(cfg: dict) -> list[int]:
+    """Extra UDP ports redirected to WG listen (e.g. 443 for restrictive LTE)."""
+    raw = cfg.get("double_vpn_alt_ports")
+    if raw is None or raw == "":
+        raw = "443"
+    if isinstance(raw, int):
+        return [raw]
+    ports: list[int] = []
+    for part in str(raw).replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            p = int(part)
+        except ValueError:
+            continue
+        if 1 <= p <= 65535:
+            ports.append(p)
+    listen = _listen_port(cfg)
+    return [p for p in ports if p != listen]
+
+
+def apply_wg_alt_port_redirect(cfg: dict) -> dict[str, Any]:
+    """iptables DNAT/REDIRECT: UDP alt_port → listen_port (same host, for ASUS WAN forward)."""
+    listen = _listen_port(cfg)
+    ports = _alt_ports(cfg)
+    steps: list[dict[str, Any]] = []
+    if not ports:
+        return {"ok": True, "skipped": True, "listen": listen, "ports": []}
+    for port in ports:
+        # idempotent: delete our comment rule then add
+        _run(
+            [
+                "iptables",
+                "-t",
+                "nat",
+                "-D",
+                "PREROUTING",
+                "-p",
+                "udp",
+                "--dport",
+                str(port),
+                "-j",
+                "REDIRECT",
+                "--to-ports",
+                str(listen),
+                "-m",
+                "comment",
+                "--comment",
+                _COMMENT_ALTPORT,
+            ]
+        )
+        c, o, e = _run(
+            [
+                "iptables",
+                "-t",
+                "nat",
+                "-A",
+                "PREROUTING",
+                "-p",
+                "udp",
+                "--dport",
+                str(port),
+                "-j",
+                "REDIRECT",
+                "--to-ports",
+                str(listen),
+                "-m",
+                "comment",
+                "--comment",
+                _COMMENT_ALTPORT,
+            ]
+        )
+        steps.append({"step": f"redirect {port}->{listen}", "ok": c == 0, "stderr": e})
+    return {"ok": all(s.get("ok") for s in steps), "listen": listen, "ports": ports, "steps": steps}
+
+
+def remove_wg_alt_port_redirect(cfg: dict) -> dict[str, Any]:
+    listen = _listen_port(cfg)
+    ports = _alt_ports(cfg)
+    steps: list[dict[str, Any]] = []
+    for port in ports:
+        c, o, e = _run(
+            [
+                "iptables",
+                "-t",
+                "nat",
+                "-D",
+                "PREROUTING",
+                "-p",
+                "udp",
+                "--dport",
+                str(port),
+                "-j",
+                "REDIRECT",
+                "--to-ports",
+                str(listen),
+                "-m",
+                "comment",
+                "--comment",
+                _COMMENT_ALTPORT,
+            ]
+        )
+        steps.append(
+            {
+                "step": f"del redirect {port}",
+                "ok": c == 0 or "No chain" in (e or "") or "does a matching" in (e or ""),
+                "stderr": e,
+            }
+        )
+    return {"ok": True, "steps": steps}
+
+
+def remove_wg_endpoint_routing(cfg: dict) -> dict[str, Any]:
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    mark = _fwmark(cfg)
+    table = str(mark)
+    steps: list[dict[str, Any]] = []
+    alt = remove_wg_alt_port_redirect(cfg)
+    steps.append({"step": "alt_port_redirect_remove", "ok": True, "detail": alt})
+    for args in (
+        ["ip", "rule", "del", "fwmark", str(mark), "lookup", table],
+        ["ip", "route", "flush", "table", table],
+        ["wg", "set", wg, "fwmark", "0"],
+    ):
+        c, o, e = _run(args)
+        steps.append(
+            {
+                "step": " ".join(args),
+                "ok": c == 0 or "No such" in (e or "") or "Cannot" in (e or ""),
+                "rc": c,
+                "stderr": e,
+            }
+        )
+    return {"ok": True, "steps": steps, "fwmark": mark}
 
 
 def _run(cmd: list[str], check: bool = False) -> tuple[int, str, str]:

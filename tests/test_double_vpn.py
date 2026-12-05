@@ -8,7 +8,12 @@ import pytest
 from anet_switcher.double_vpn import service as dvpn_service
 from anet_switcher.double_vpn import store
 from anet_switcher.double_vpn.providers import wireguard as wg
-from anet_switcher.double_vpn.routing import _subnet_cidr, resolve_anet_iface
+from anet_switcher.double_vpn.routing import (
+    _subnet_cidr,
+    apply_wg_endpoint_routing,
+    resolve_anet_iface,
+    resolve_lan_iface,
+)
 
 
 @pytest.fixture
@@ -59,10 +64,40 @@ def test_routing_helpers(dvpn_cfg):
     assert _subnet_cidr("10.66.0.1/24") == "10.66.0.0/24"
     assert _subnet_cidr("10.66.66.1/24,fd42:42:42::1/64") == "10.66.66.0/24"
     assert resolve_anet_iface(dvpn_cfg) == "anet-client"
+    assert resolve_lan_iface(dvpn_cfg) == "eth0"
     cfg2 = dict(dvpn_cfg)
     cfg2["double_vpn_anet_iface"] = ""
     cfg2["client_stats_network_iface"] = "tun0"
     assert resolve_anet_iface(cfg2) == "tun0"
+
+
+def test_apply_wg_endpoint_routing_sets_fwmark(dvpn_cfg):
+    from anet_switcher.double_vpn import routing as rt
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, check=False):
+        calls.append(cmd)
+        if cmd[:4] == ["ip", "-4", "route", "show"] and "dev" in cmd and "scope" not in cmd:
+            return (
+                0,
+                "default via 192.168.1.1 proto dhcp\n192.168.1.0/24 proto kernel scope link src 192.168.1.188\n",
+                "",
+            )
+        if cmd[:3] == ["ip", "rule", "show"]:
+            return 0, "0:\tfrom all lookup local\n", ""
+        if "scope" in cmd and "link" in cmd:
+            return 0, "192.168.1.0/24 proto kernel scope link src 192.168.1.188\n", ""
+        if "route" in cmd and "get" in cmd:
+            return 0, "1.1.1.1 via 192.168.1.1 dev eth0 table 51820 mark 0xca6c\n", ""
+        return 0, "", ""
+
+    with patch.object(rt, "_run", side_effect=fake_run):
+        out = apply_wg_endpoint_routing(dvpn_cfg)
+    assert out["ok"] is True
+    assert out["fwmark"] == 51820
+    assert any(c[:3] == ["wg", "set", "wg0"] and "fwmark" in c for c in calls)
+    assert any(c[:3] == ["ip", "rule", "add"] for c in calls)
 
 
 def test_generate_keypair_fallback():
@@ -97,7 +132,7 @@ def test_wireguard_create_config_delete(dvpn_cfg):
         assert "PresharedKey =" in conf
         assert "Address = 10.66.0." in conf and "/32" in conf
         assert "Endpoint = vpn.example.com:51820" in conf
-        assert "AllowedIPs = 0.0.0.0/0,::/0" in conf
+        assert "AllowedIPs = 0.0.0.0/0" in conf
         assert "DNS = 1.1.1.1" in conf
         conf_pub = provider.render_client_config(dvpn_cfg, pid, endpoint_profile="public")
         assert "Endpoint = vpn-public.example.com:51820" in conf_pub
