@@ -129,6 +129,7 @@ def load_config() -> dict:
         "double_vpn_listen_port": int(os.environ.get("ANET_DOUBLE_VPN_PORT", "51820")),
         "double_vpn_address": (os.environ.get("ANET_DOUBLE_VPN_ADDRESS", "10.66.0.1/24").strip() or "10.66.0.1/24"),
         "double_vpn_endpoint": os.environ.get("ANET_DOUBLE_VPN_ENDPOINT", "").strip(),
+        "double_vpn_endpoint_public": os.environ.get("ANET_DOUBLE_VPN_ENDPOINT_PUBLIC", "").strip(),
         "double_vpn_dns": os.environ.get("ANET_DOUBLE_VPN_DNS", "").strip(),
         "double_vpn_anet_iface": os.environ.get("ANET_DOUBLE_VPN_ANET_IFACE", "").strip(),
         "double_vpn_db": os.environ.get("ANET_DOUBLE_VPN_DB", "").strip(),
@@ -323,6 +324,8 @@ def load_config() -> dict:
         raw["double_vpn_address"] = str(data["double_vpn_address"]).strip()
     if "double_vpn_endpoint" in data:
         raw["double_vpn_endpoint"] = str(data["double_vpn_endpoint"]).strip()
+    if "double_vpn_endpoint_public" in data:
+        raw["double_vpn_endpoint_public"] = str(data["double_vpn_endpoint_public"]).strip()
     if "double_vpn_dns" in data:
         raw["double_vpn_dns"] = str(data["double_vpn_dns"]).strip()
     if "double_vpn_anet_iface" in data:

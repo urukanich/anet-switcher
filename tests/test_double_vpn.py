@@ -18,6 +18,7 @@ def dvpn_cfg(base_cfg, tmp_path):
         {
             "double_vpn_enabled": True,
             "double_vpn_endpoint": "vpn.example.com:51820",
+            "double_vpn_endpoint_public": "vpn-public.example.com:51820",
             "double_vpn_dns": "1.1.1.1",
             "double_vpn_db": str(tmp_path / "dvpn.sqlite"),
             "double_vpn_data_dir": str(tmp_path / "dvpn-data"),
@@ -98,8 +99,21 @@ def test_wireguard_create_config_delete(dvpn_cfg):
         assert "Endpoint = vpn.example.com:51820" in conf
         assert "AllowedIPs = 0.0.0.0/0,::/0" in conf
         assert "DNS = 1.1.1.1" in conf
+        conf_pub = provider.render_client_config(dvpn_cfg, pid, endpoint_profile="public")
+        assert "Endpoint = vpn-public.example.com:51820" in conf_pub
         deleted = provider.delete_peer(dvpn_cfg, pid)
         assert deleted["ok"] is True
+
+
+def test_resolve_endpoint_profiles(dvpn_cfg):
+    from anet_switcher.double_vpn.providers.wireguard import resolve_client_endpoint
+
+    assert resolve_client_endpoint(dvpn_cfg, "lan")[0] == "vpn.example.com:51820"
+    assert resolve_client_endpoint(dvpn_cfg, "public")[0] == "vpn-public.example.com:51820"
+    cfg2 = dict(dvpn_cfg)
+    cfg2["double_vpn_endpoint_public"] = ""
+    with pytest.raises(ValueError, match="endpoint_public"):
+        resolve_client_endpoint(cfg2, "public")
 
 
 SAMPLE_WG0 = """
@@ -237,8 +251,14 @@ def test_api_enabled_crud(client, dvpn_cfg, monkeypatch):
         assert "text/plain" in r.headers.get("content-type", "")
         assert b"PrivateKey" in r.content
         assert b"PresharedKey" in r.content
+        assert b"Endpoint = vpn.example.com:51820" in r.content
 
-        r = client.get(f"/double-vpn/peers/{pid}/qr")
+        r = client.get(f"/double-vpn/peers/{pid}/config?endpoint=public")
+        assert r.status_code == 200
+        assert b"Endpoint = vpn-public.example.com:51820" in r.content
+        assert r.headers.get("X-Endpoint-Profile") == "public"
+
+        r = client.get(f"/double-vpn/peers/{pid}/qr?endpoint=lan")
         assert r.status_code == 200
         assert r.headers.get("content-type") == "image/png"
         assert r.content[:8] == b"\x89PNG\r\n\x1a\n"

@@ -34,5 +34,5 @@ class DoubleVpnProvider(ABC):
         """Revoke peer."""
 
     @abstractmethod
-    def render_client_config(self, cfg: dict, peer_id: int) -> str:
-        """Текст клиентского конфига."""
+    def render_client_config(self, cfg: dict, peer_id: int, endpoint_profile: str = "lan") -> str:
+        """Текст клиентского конфига. endpoint_profile: lan | public."""

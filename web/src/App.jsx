@@ -593,6 +593,8 @@ function DoubleVpn({ show }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [qrUrl, setQrUrl] = useState(null);
+  const [qrMeta, setQrMeta] = useState(null);
+  const [endpointProfile, setEndpointProfile] = useState("lan");
 
   const load = useCallback(async () => {
     try {
@@ -610,6 +612,12 @@ function DoubleVpn({ show }) {
   useEffect(() => {
     load().catch((e) => show(e.message, "err"));
   }, [load, show]);
+
+  useEffect(() => {
+    if (endpointProfile === "public" && st && !st.endpoint_public) {
+      setEndpointProfile("lan");
+    }
+  }, [st, endpointProfile]);
 
   async function startStop(action) {
     setBusy(true);
@@ -649,6 +657,7 @@ function DoubleVpn({ show }) {
       await api(`/double-vpn/peers/${id}`, { method: "DELETE" });
       show("Peer удалён");
       setQrUrl(null);
+      setQrMeta(null);
       await load();
     } catch (ex) {
       show(ex.message, "err");
@@ -657,40 +666,61 @@ function DoubleVpn({ show }) {
     }
   }
 
-  function downloadConfig(id) {
+  function authHeaders() {
     const a = getAuth();
     const headers = {};
     if (a.token) headers.Authorization = `Bearer ${a.token}`;
     else if (a.basic) headers.Authorization = `Basic ${a.basic}`;
-    fetch(`/double-vpn/peers/${id}/config`, { headers })
+    return headers;
+  }
+
+  async function parseFetchError(r) {
+    const text = await r.text();
+    try {
+      const j = JSON.parse(text);
+      return j.error || j.message || text || `HTTP ${r.status}`;
+    } catch {
+      return text || `HTTP ${r.status}`;
+    }
+  }
+
+  function downloadConfig(id) {
+    const q = `?endpoint=${encodeURIComponent(endpointProfile)}`;
+    fetch(`/double-vpn/peers/${id}/config${q}`, { headers: authHeaders() })
       .then(async (r) => {
-        if (!r.ok) throw new Error(await r.text());
-        return r.blob();
+        if (!r.ok) throw new Error(await parseFetchError(r));
+        const blob = await r.blob();
+        const prof = r.headers.get("X-Endpoint-Profile") || endpointProfile;
+        return { blob, prof };
       })
-      .then((blob) => {
+      .then(({ blob, prof }) => {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.download = `peer-${id}.conf`;
+        link.download = `peer-${id}-${prof}.conf`;
         link.click();
         URL.revokeObjectURL(url);
+        show(`Скачан .conf (${prof})`);
       })
       .catch((ex) => show(ex.message || "config error", "err"));
   }
 
   function showQr(id) {
-    const a = getAuth();
-    const headers = {};
-    if (a.token) headers.Authorization = `Bearer ${a.token}`;
-    else if (a.basic) headers.Authorization = `Basic ${a.basic}`;
-    fetch(`/double-vpn/peers/${id}/qr`, { headers })
+    const q = `?endpoint=${encodeURIComponent(endpointProfile)}`;
+    fetch(`/double-vpn/peers/${id}/qr${q}`, { headers: authHeaders() })
       .then(async (r) => {
-        if (!r.ok) throw new Error(await r.text());
-        return r.blob();
+        if (!r.ok) throw new Error(await parseFetchError(r));
+        const blob = await r.blob();
+        return {
+          blob,
+          prof: r.headers.get("X-Endpoint-Profile") || endpointProfile,
+          endpoint: r.headers.get("X-Endpoint") || "",
+        };
       })
-      .then((blob) => {
+      .then(({ blob, prof, endpoint }) => {
         if (qrUrl) URL.revokeObjectURL(qrUrl);
         setQrUrl(URL.createObjectURL(blob));
+        setQrMeta({ prof, endpoint });
       })
       .catch((ex) => show(ex.message || "QR error", "err"));
   }
@@ -708,6 +738,7 @@ function DoubleVpn({ show }) {
   }
 
   const peers = st?.peers || [];
+  const hasPublic = !!st?.endpoint_public;
 
   return (
     <div>
@@ -721,7 +752,18 @@ function DoubleVpn({ show }) {
               <span className="muted">{st?.up ? "UP" : "DOWN"}</span>
             </div>
             <div className="muted" style={{ fontSize: "0.85rem" }}>
-              port {st?.listen_port} · {st?.address} · endpoint {st?.endpoint || "—"} · anet {st?.anet_iface}
+              port {st?.listen_port} · {st?.address} · anet {st?.anet_iface}
+            </div>
+            <div className="muted" style={{ fontSize: "0.85rem" }}>
+              LAN endpoint: <code>{st?.endpoint || "—"}</code>
+              {hasPublic ? (
+                <>
+                  {" · "}
+                  Public: <code>{st.endpoint_public}</code>
+                </>
+              ) : (
+                <> · Public: не задан (<code>double_vpn_endpoint_public</code>)</>
+              )}
             </div>
           </div>
           <div className="row">
@@ -739,6 +781,30 @@ function DoubleVpn({ show }) {
       </div>
 
       <h2 style={{ marginTop: "1.5rem" }}>Peers</h2>
+      <div className="row" style={{ gap: "0.75rem", marginBottom: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
+        <span className="muted" style={{ fontSize: "0.9rem" }}>
+          Endpoint в .conf / QR:
+        </span>
+        <label className="row" style={{ gap: "0.35rem", alignItems: "center" }}>
+          <input
+            type="radio"
+            name="dvpn-endpoint"
+            checked={endpointProfile === "lan"}
+            onChange={() => setEndpointProfile("lan")}
+          />
+          LAN
+        </label>
+        <label className="row" style={{ gap: "0.35rem", alignItems: "center" }}>
+          <input
+            type="radio"
+            name="dvpn-endpoint"
+            checked={endpointProfile === "public"}
+            disabled={!hasPublic}
+            onChange={() => setEndpointProfile("public")}
+          />
+          Public{hasPublic ? "" : " (нет в конфиге)"}
+        </label>
+      </div>
       <form className="row" onSubmit={addPeer} style={{ gap: "0.5rem", marginBottom: "1rem" }}>
         <input
           placeholder="имя peer"
@@ -772,12 +838,20 @@ function DoubleVpn({ show }) {
               </td>
               <td className="muted">{p.latest_handshake || "—"}</td>
               <td className="row">
-                <button type="button" onClick={() => downloadConfig(p.id)}>
-                  .conf
-                </button>
-                <button type="button" onClick={() => showQr(p.id)}>
-                  QR
-                </button>
+                {p.has_private_key !== false ? (
+                  <>
+                    <button type="button" onClick={() => downloadConfig(p.id)}>
+                      .conf
+                    </button>
+                    <button type="button" onClick={() => showQr(p.id)}>
+                      QR
+                    </button>
+                  </>
+                ) : (
+                  <span className="muted" style={{ fontSize: "0.85rem" }}>
+                    импорт (есть клиентский .conf)
+                  </span>
+                )}
                 <button type="button" onClick={() => revoke(p.id)}>
                   Revoke
                 </button>
@@ -795,6 +869,11 @@ function DoubleVpn({ show }) {
       </table>
       {qrUrl ? (
         <div className="card" style={{ marginTop: "1rem", maxWidth: "16rem" }}>
+          {qrMeta ? (
+            <p className="muted" style={{ fontSize: "0.8rem", marginTop: 0 }}>
+              QR ({qrMeta.prof}): <code>{qrMeta.endpoint || "—"}</code>
+            </p>
+          ) : null}
           <img src={qrUrl} alt="WireGuard QR" style={{ width: "100%", height: "auto" }} />
         </div>
       ) : null}

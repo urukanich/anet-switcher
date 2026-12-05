@@ -125,6 +125,33 @@ def _peer_allowed_ips(peer: dict[str, Any]) -> str:
     return addr if "/" in addr else f"{addr}/32"
 
 
+def normalize_endpoint_profile(raw: str | None) -> str:
+    """lan (локальная сеть) | public (внешний адрес)."""
+    p = (raw or "lan").strip().lower()
+    if p in ("lan", "local", "intranet", "private"):
+        return "lan"
+    if p in ("public", "wan", "external", "internet", "ext"):
+        return "public"
+    raise ValueError(f"неизвестный endpoint profile: {raw!r} (ожидается lan|public)")
+
+
+def resolve_client_endpoint(cfg: dict, profile: str = "lan") -> tuple[str, str]:
+    """Вернуть (endpoint host:port, profile). public падает на lan только если public не задан — нет, требуем явный public."""
+    prof = normalize_endpoint_profile(profile)
+    lan = (cfg.get("double_vpn_endpoint") or "").strip()
+    pub = (cfg.get("double_vpn_endpoint_public") or "").strip()
+    if prof == "public":
+        if not pub:
+            raise ValueError(
+                "не задан double_vpn_endpoint_public — нужен внешний host:port "
+                "(или скачайте конфиг с endpoint=lan)"
+            )
+        return pub, "public"
+    if not lan:
+        raise ValueError("не задан double_vpn_endpoint — нужен host:port для клиентского Endpoint (LAN)")
+    return lan, "lan"
+
+
 def _client_interface_address(peer: dict[str, Any]) -> str:
     """Формат как у wg-quick клиентов: IPv4/32[,IPv6/128]."""
     allowed = _peer_allowed_ips(peer)
@@ -221,6 +248,7 @@ class WireGuardProvider(DoubleVpnProvider):
             "listen_port": _listen_port(cfg),
             "address": _server_address(cfg),
             "endpoint": (cfg.get("double_vpn_endpoint") or "").strip() or None,
+            "endpoint_public": (cfg.get("double_vpn_endpoint_public") or "").strip() or None,
             "anet_iface": resolve_anet_iface(cfg),
             "peer_count": len(peers),
             "peers": peers,
@@ -398,7 +426,7 @@ class WireGuardProvider(DoubleVpnProvider):
             _run(["wg", "set", iface, "peer", peer["public_key"], "remove"])
         return {"ok": True, "deleted_id": peer_id, "name": peer["name"]}
 
-    def render_client_config(self, cfg: dict, peer_id: int) -> str:
+    def render_client_config(self, cfg: dict, peer_id: int, endpoint_profile: str = "lan") -> str:
         peer = store.get_peer(cfg, peer_id)
         if not peer:
             raise ValueError("peer не найден")
@@ -408,9 +436,7 @@ class WireGuardProvider(DoubleVpnProvider):
                 "существующий клиентский .conf менять не нужно"
             )
         _priv, server_pub = ensure_server_keys(cfg)
-        endpoint = (cfg.get("double_vpn_endpoint") or "").strip()
-        if not endpoint:
-            raise ValueError("не задан double_vpn_endpoint — нужен host:port для клиентского Endpoint")
+        endpoint, _prof = resolve_client_endpoint(cfg, endpoint_profile)
         dns = (cfg.get("double_vpn_dns") or "").strip()
         client_addr = _client_interface_address(peer)
         lines = [

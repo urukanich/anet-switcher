@@ -1842,29 +1842,54 @@ def double_vpn_import(body: DoubleVpnImportBody):
 
 
 @app.get("/double-vpn/peers/{peer_id}/config", tags=["double-vpn"])
-def double_vpn_peer_config(peer_id: int):
+def double_vpn_peer_config(
+    peer_id: int,
+    endpoint: str = Query(
+        "lan",
+        description="Какой Endpoint вписать в .conf: lan (double_vpn_endpoint) | public (double_vpn_endpoint_public)",
+    ),
+):
     cfg = load_config()
-    out = double_vpn_service.peer_config_text(cfg, peer_id)
+    out = double_vpn_service.peer_config_text(cfg, peer_id, endpoint_profile=endpoint)
     if out.get("error_code") == "double_vpn_disabled":
         return JSONResponse(out, status_code=403)
     if not out.get("ok"):
         return JSONResponse(out, status_code=404 if "не найден" in (out.get("error") or "") else 400)
+    prof = out.get("endpoint_profile") or "lan"
+    fname = f"peer-{peer_id}-{prof}.conf"
     return Response(
         content=out["config"],
         media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="peer-{peer_id}.conf"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Endpoint-Profile": prof,
+            "X-Endpoint": str(out.get("endpoint") or ""),
+        },
     )
 
 
 @app.get("/double-vpn/peers/{peer_id}/qr", tags=["double-vpn"])
-def double_vpn_peer_qr(peer_id: int):
+def double_vpn_peer_qr(
+    peer_id: int,
+    endpoint: str = Query(
+        "lan",
+        description="Какой Endpoint в QR: lan | public",
+    ),
+):
     cfg = load_config()
-    out = double_vpn_service.peer_config_qr_png(cfg, peer_id)
+    out = double_vpn_service.peer_config_qr_png(cfg, peer_id, endpoint_profile=endpoint)
     if out.get("error_code") == "double_vpn_disabled":
         return JSONResponse(out, status_code=403)
     if not out.get("ok"):
         return JSONResponse(out, status_code=400)
-    return Response(content=out["png"], media_type="image/png")
+    return Response(
+        content=out["png"],
+        media_type="image/png",
+        headers={
+            "X-Endpoint-Profile": str(out.get("endpoint_profile") or "lan"),
+            "X-Endpoint": str(out.get("endpoint") or ""),
+        },
+    )
 
 
 @app.delete("/double-vpn/peers/{peer_id}", tags=["double-vpn"])

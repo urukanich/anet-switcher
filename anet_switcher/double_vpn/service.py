@@ -81,20 +81,30 @@ def delete_peer(cfg: dict, peer_id: int) -> dict[str, Any]:
     return get_provider(cfg).delete_peer(cfg, peer_id)
 
 
-def peer_config_text(cfg: dict, peer_id: int) -> dict[str, Any]:
+def peer_config_text(cfg: dict, peer_id: int, endpoint_profile: str = "lan") -> dict[str, Any]:
     gate = require_enabled(cfg)
     if gate:
         return gate
     try:
-        text = get_provider(cfg).render_client_config(cfg, peer_id)
-        return {"ok": True, "config": text, "content_type": "text/plain"}
+        from anet_switcher.double_vpn.providers.wireguard import normalize_endpoint_profile, resolve_client_endpoint
+
+        prof = normalize_endpoint_profile(endpoint_profile)
+        endpoint, prof = resolve_client_endpoint(cfg, prof)
+        text = get_provider(cfg).render_client_config(cfg, peer_id, endpoint_profile=prof)
+        return {
+            "ok": True,
+            "config": text,
+            "content_type": "text/plain",
+            "endpoint": endpoint,
+            "endpoint_profile": prof,
+        }
     except ValueError as e:
         return {"ok": False, "error": str(e)}
 
 
-def peer_config_qr_png(cfg: dict, peer_id: int) -> dict[str, Any]:
+def peer_config_qr_png(cfg: dict, peer_id: int, endpoint_profile: str = "lan") -> dict[str, Any]:
     """PNG bytes в ключе png; или error."""
-    conf = peer_config_text(cfg, peer_id)
+    conf = peer_config_text(cfg, peer_id, endpoint_profile=endpoint_profile)
     if not conf.get("ok"):
         return conf
     text = conf["config"]
@@ -104,7 +114,12 @@ def peer_config_qr_png(cfg: dict, peer_id: int) -> dict[str, Any]:
         img = qrcode.make(text)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        return {"ok": True, "png": buf.getvalue()}
+        return {
+            "ok": True,
+            "png": buf.getvalue(),
+            "endpoint": conf.get("endpoint"),
+            "endpoint_profile": conf.get("endpoint_profile"),
+        }
     except Exception as e:
         log.warning("qrcode: %s", e)
         return {"ok": False, "error": f"не удалось построить QR (нужен пакет qrcode): {e}"}

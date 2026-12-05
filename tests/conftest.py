@@ -86,6 +86,7 @@ def base_cfg(tmp_path):
         "double_vpn_listen_port": 51820,
         "double_vpn_address": "10.66.0.1/24",
         "double_vpn_endpoint": "vpn.example.com:51820",
+        "double_vpn_endpoint_public": "vpn-public.example.com:51820",
         "double_vpn_dns": "1.1.1.1",
         "double_vpn_anet_iface": "anet-client",
         "double_vpn_db": str(tmp_path / "double-vpn.sqlite"),

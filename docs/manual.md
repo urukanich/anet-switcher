@@ -157,7 +157,8 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_POST_RATE_LIMIT_BY_TOKEN` — `0`/`false` — ключ лимита только IP; иначе IP+actor (Basic user / bearer). TOML: **`api_post_rate_limit_by_token`**.
 - `ANET_DANGEROUS_POST_CONFIRM` — `1`/`true` — опасные POST требуют **`confirm=true`** / **`?confirm=1`** / **`X-Confirm-Action: true`** (`dry_run` без confirm). TOML: **`api_dangerous_post_confirm`**.
 - `ANET_DOUBLE_VPN` — `1`/`true` — Double VPN (WireGuard на хосте свитчера). TOML: **`double_vpn_enabled`**.
-- `ANET_DOUBLE_VPN_ENDPOINT` — `host:port` для клиентских `.conf`/QR (обязателен для download). TOML: **`double_vpn_endpoint`**.
+- `ANET_DOUBLE_VPN_ENDPOINT` — LAN `host:port` для клиентских `.conf`/QR (`?endpoint=lan`, default). TOML: **`double_vpn_endpoint`**.
+- `ANET_DOUBLE_VPN_ENDPOINT_PUBLIC` — внешний `host:port` при пробросе WG наружу (`?endpoint=public`). TOML: **`double_vpn_endpoint_public`**.
 - `ANET_DOUBLE_VPN_AUTOSTART` — `1`/`true` — поднять `wg0` при старте API (нужны **wireguard-tools**, `NET_ADMIN`). TOML: **`double_vpn_autostart`**.
 - `ANET_DOUBLE_VPN_PORT` / `ANET_DOUBLE_VPN_ADDRESS` / `ANET_DOUBLE_VPN_IFACE` / `ANET_DOUBLE_VPN_DNS` / `ANET_DOUBLE_VPN_ANET_IFACE` / `ANET_DOUBLE_VPN_DB` / `ANET_DOUBLE_VPN_DATA_DIR` — см. **`switcher.example.toml`**.
 
@@ -319,8 +320,8 @@ uv run pytest
   - **GET /double-vpn/status** — iface up/down, port, peers (+ handshake из `wg show`).
   - **POST /double-vpn/start** / **stop** — поднять/опустить iface + MASQUERADE на **`double_vpn_anet_iface`** (опасные POST).
   - **GET/POST /double-vpn/peers** — список / создать peer (one-shot **`private_key`** + **`preshared_key`**).
-  - **GET /double-vpn/peers/{id}/config** — текст `.conf` (нужен **`double_vpn_endpoint`**); у импортированных peers без private_key — **400** (клиентский файл уже есть).
-  - **GET /double-vpn/peers/{id}/qr** — PNG QR того же конфига.
+  - **GET /double-vpn/peers/{id}/config?endpoint=lan|public** — текст `.conf` с LAN или публичным Endpoint (`double_vpn_endpoint` / **`double_vpn_endpoint_public`**); у импортированных peers без private_key — **400**.
+  - **GET /double-vpn/peers/{id}/qr?endpoint=lan|public** — PNG QR того же конфига. В UI — переключатель LAN / Public.
   - **DELETE /double-vpn/peers/{id}** — revoke + `wg set peer … remove`.
   - **POST /double-vpn/import** — импорт серверного **`wg-quick`** conf (`conf_path` или `conf_text`, опционально **`replace_peers`**): тот же server key, peers (pubkey/PSK/AllowedIPs). Клиентские `.conf` **не меняются**. Перед **start**: `systemctl disable --now wg-quick@wg0`; в TOML выставить **address/port/endpoint** как на старом сервере (см. **`suggested_toml`** в ответе).
   - Автостарт: **`double_vpn_autostart`** / **`ANET_DOUBLE_VPN_AUTOSTART`**. События: **`double_vpn`**, **`double_vpn_peer`**.
