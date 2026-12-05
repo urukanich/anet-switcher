@@ -30,7 +30,7 @@ CI: `.github/workflows/ci.yml` (Python 3.10 / 3.12).
 - Совместимый entrypoint: корневой **`main.py`** → `uvicorn main:app` (systemd / Docker без смены команды)
 - Альтернатива: `uv run anet-switcher` или `python -m anet_switcher`
 - UI: **`web/dist`** в source tree; в wheel копируется в **`anet_switcher/web/dist`**
-- Тесты: **`tests/`**; coverage floor в CI сейчас **20%** (поднимаем по мере роста suite)
+- Тесты: **`tests/`**; coverage floor в CI сейчас **38%** (цель — дальше поднимать `main`/SSH-сценарии)
 - `switcher.toml` ищется: `ANET_SWITCHER_CONFIG` → cwd → корень репо → пакет → `/opt/anet-client/`
 
 ## Зависимости

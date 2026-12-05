@@ -31,6 +31,7 @@
 - Rate limit: лимит на опасные POST, ключ IP+actor; опциональный **`api_dangerous_post_confirm`**
 - **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**
 - Audit/events: поле **`actor`**; семантика server.toml при configure; **`POST /servers/configure/rollback`**
+- Расширенный pytest suite (config/auth/db/stats/helpers); coverage floor CI **38%** (~40% сейчас)
 
 ### Fixed
 

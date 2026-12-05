@@ -60,8 +60,8 @@ filterwarnings = [
 addopts = [
   "--cov=anet_switcher",
   "--cov-report=term-missing:skip-covered",
-  # Floor: suite covers critical paths (~20%); raise as tests grow
-  "--cov-fail-under=20",
+  # Floor raised with unit suite (config/auth/db/stats/helpers); main/bootstrap still thin
+  "--cov-fail-under=38",
 ]
 
 [tool.coverage.run]
