@@ -160,6 +160,7 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_DOUBLE_VPN_ENDPOINT` — LAN `host:port` для клиентских `.conf`/QR (`?endpoint=lan`, default). TOML: **`double_vpn_endpoint`**.
 - `ANET_DOUBLE_VPN_ENDPOINT_PUBLIC` — внешний `host:port` при пробросе WG наружу (`?endpoint=public`). TOML: **`double_vpn_endpoint_public`**.
 - `ANET_DOUBLE_VPN_AUTOSTART` — `1`/`true` — поднять `wg0` при старте API (нужны **wireguard-tools**, `NET_ADMIN`). TOML: **`double_vpn_autostart`**.
+- `ANET_DOUBLE_VPN_LAN_IFACE` / `ANET_DOUBLE_VPN_FWMARK` / `ANET_DOUBLE_VPN_ALT_PORTS` — LAN iface, fwmark ответов WG, CSV alt UDP ports. TOML: **`double_vpn_lan_iface`**, **`double_vpn_fwmark`**, **`double_vpn_alt_ports`**.
 - `ANET_DOUBLE_VPN_PORT` / `ANET_DOUBLE_VPN_ADDRESS` / `ANET_DOUBLE_VPN_IFACE` / `ANET_DOUBLE_VPN_DNS` / `ANET_DOUBLE_VPN_ANET_IFACE` / `ANET_DOUBLE_VPN_DB` / `ANET_DOUBLE_VPN_DATA_DIR` — см. **`switcher.example.toml`**.
 
 Дополнительно в TOML (управление ANet-серверами по SSH):
@@ -199,8 +200,10 @@ sudo nano /opt/anet-client/switcher.toml
 - **api_post_rate_limit_dangerous_per_minute** — дополнительный лимит на опасные POST; **`0`** — только глобальный.
 - **api_dangerous_post_confirm** — требовать явное подтверждение опасных POST (см. env выше).
 - **double_vpn_enabled** — Double VPN (WireGuard на хосте → ANet); иначе API **`/double-vpn/*`** → **403**. См. env **`ANET_DOUBLE_VPN*`** и блок в **`switcher.example.toml`**.
-- **double_vpn_endpoint** / **double_vpn_endpoint_public** — `host:port` для клиентских `.conf`/QR (LAN и внешний). Один сервер; клиенты с разными Endpoint работают одновременно. В API: **`?endpoint=lan|public`**.
-- **double_vpn_listen_port**, **double_vpn_address**, **double_vpn_iface**, **double_vpn_dns**, **double_vpn_anet_iface**, **double_vpn_db**, **double_vpn_data_dir**, **double_vpn_autostart** — порт/подсеть iface, DNS в клиентском conf, TUN ANet для NAT, пути SQLite/ключей, автостарт при lifespan.
+- **double_vpn_endpoint** / **double_vpn_endpoint_public** — `host:port` для клиентских `.conf`/QR (LAN и внешний). Один сервер; клиенты с разными Endpoint работают одновременно. В API: **`?endpoint=lan|public`**. Дома удобнее профиль с LAN Endpoint; с LTE/улицы — public.
+- **double_vpn_listen_port**, **double_vpn_address**, **double_vpn_iface**, **double_vpn_dns**, **double_vpn_anet_iface**, **double_vpn_lan_iface**, **double_vpn_db**, **double_vpn_data_dir**, **double_vpn_autostart** — порт/подсеть iface, DNS в клиентском conf (default `1.1.1.1,8.8.8.8` если пусто), TUN ANet для NAT, LAN iface для MASQUERADE/`exclude_route_for`, пути SQLite/ключей, автостарт при lifespan. В выдаваемых `.conf`: **MTU 1280**, **AllowedIPs = 0.0.0.0/0** (IPv4-only).
+- **double_vpn_fwmark** — mark на `wg0` + отдельная routing table с default через LAN gateway (как у wg-quick). Без этого ответы LTE-пирам уходят в ANet TUN и handshake срывается. Default **51820**.
+- **double_vpn_alt_ports** — CSV UDP-портов с **REDIRECT** на **`double_vpn_listen_port`** (default **`443`**). Нужен отдельный WAN DNAT на роутере (напр. UDP 443 → хост:443), если оператор режет нестандартный listen-порт.
 
 ### Настройка SSH на хосте свитчера и на серверах
 
@@ -320,9 +323,10 @@ uv run pytest
 - **GET /events** — кольцо событий в памяти процесса: `{ "events": [ { "at", "kind", "ok", "detail" }, … ], "history_max": N }` (новые сверху). Виды: **`switch`**, **`single_server_restart`**, **`apply`**, **`bootstrap`**, **`bootstrap_stack`**, **`configure`**, **`apply_client`**, **`migrate_to_docker`**, **`double_vpn`**, **`double_vpn_peer`**. Размер — **`event_history_max`** (`0` — пустой список). Параллельно те же события уходят JSON POST на **`event_webhook_urls`** (если заданы; без секретов в `detail`). Под обычным **`api_auth`**, если включён.
 - **GET /ui/** — веб-кабинет (статика из **`web/dist`**): dashboard, servers, updates, bootstrap, configure, migrate, Double VPN (если **`double_vpn_enabled`**). Auth — те же Bearer/Basic.
 - **Double VPN** (при **`double_vpn_enabled`** / **`ANET_DOUBLE_VPN`**; иначе **403**): outer WireGuard на хосте свитчера, NAT на ANet TUN. Нужны **`wireguard-tools`** (`wg`, `ip`) и **`NET_ADMIN`**. На remote ANet-нодах WG не ставится. **`GET /status`** → **`double_vpn_enabled`**. Раздел UI **Double VPN** (nav только при включённой фиче).
-  - Топология: клиенты → UDP **`double_vpn_listen_port`** на **`wg0`** → MASQUERADE на **`double_vpn_anet_iface`** (часто **`anet-client`**). LAN и «уличные» клиенты — **один** iface; отличаются только **`Endpoint`** в выданном `.conf` (**`double_vpn_endpoint`** vs **`double_vpn_endpoint_public`**).
+  - Топология: клиенты → UDP **`double_vpn_listen_port`** на **`wg0`** → MASQUERADE на **`double_vpn_anet_iface`** (часто **`anet-client`**) и при необходимости на **`double_vpn_lan_iface`** (трафик `exclude_route_for`). LAN и «уличные» клиенты — **один** iface; отличаются только **`Endpoint`** в `.conf` (**`double_vpn_endpoint`** vs **`double_vpn_endpoint_public`**).
+  - Маршрутизация ответов WG: при **start** выставляется **`double_vpn_fwmark`** и table default via LAN — иначе handshake с LTE ломается (reply в ANet). Опционально **`double_vpn_alt_ports`** (REDIRECT, напр. 443→listen) + DNAT на роутере.
   - **GET /double-vpn/status** — iface up/down, port, **`endpoint`** / **`endpoint_public`**, peers (+ handshake из `wg show`).
-  - **POST /double-vpn/start** / **stop** — поднять/опустить iface + NAT (опасные POST). Перед cutover с **`wg-quick@wg0`**: сначала **`systemctl disable --now wg-quick@wg0`**, иначе конфликт за iface.
+  - **POST /double-vpn/start** / **stop** — поднять/опустить iface + NAT + fwmark/alt-port (опасные POST). Перед cutover с **`wg-quick@wg0`**: сначала **`systemctl disable --now wg-quick@wg0`**, иначе конфликт за iface.
   - **GET/POST /double-vpn/peers** — список / создать peer (one-shot **`private_key`** + **`preshared_key`**).
   - **GET /double-vpn/peers/{id}/config?endpoint=lan|public** — `.conf` с LAN или публичным Endpoint; у импортированных peers без private_key — **400** (клиентский файл уже есть).
   - **GET /double-vpn/peers/{id}/qr?endpoint=lan|public** — PNG QR. В UI — переключатель LAN / Public.
@@ -397,6 +401,6 @@ uv run pytest
 - **POST /servers/bootstrap** пишет на произвольные (по политике allowlist) ноды по SSH: держите **`anet_server_bootstrap_enabled = false`**, задавайте **allowlist**, **api_auth_enabled** и не публикуйте API в интернет без прокси.
 - **POST /servers/bootstrap/stack** передаёт пароль SSH в теле JSON: держите **`anet_bootstrap_credentials_enabled = false`**, пока не нужно; вызывайте только по **HTTPS** или из приватной сети; не логируйте тело запроса на прокси.
 - **POST /servers/configure** и CRUD **`/servers/config/*`** меняют **`server.toml`** на нодах из **`servers`** по данным SQLite — держите **`anet_server_configure_enabled = false`**, пока не нужно; не храните секреты в шаблонах в git, ограничьте доступ к файлу БД на диске.
-- **Double VPN**: UDP-порт WireGuard (**`double_vpn_listen_port`**) слушает на хосте; доступ из интернета — только если вы сами сделали DNAT/firewall. **`double_vpn_endpoint_public`** лишь подставляется в клиентский `.conf`, порт сам не открывает. Управление peers / start-stop — через API с **`api_auth`**. Ключи в **`double_vpn_data_dir`** / SQLite — права только у root. Держите **`double_vpn_enabled = false`**, пока не нужно.
+- **Double VPN**: UDP-порт WireGuard (**`double_vpn_listen_port`**, и при использовании — порты из **`double_vpn_alt_ports`**) слушает/принимает на хосте; доступ из интернета — только если вы сами сделали DNAT/firewall на роутере. **`double_vpn_endpoint_public`** лишь подставляется в клиентский `.conf`, порт сам не открывает. Управление peers / start-stop — через API с **`api_auth`**. Ключи в **`double_vpn_data_dir`** / SQLite — права только у root. Держите **`double_vpn_enabled = false`**, пока не нужно.
 - Конфиг и client.toml содержат чувствительные данные — права доступа только у root/нужного пользователя.
 - Для перезапуска anet-client сервис запускается от root; при необходимости можно вынести вызов `systemctl` в отдельный helper с правами (sudoers).

@@ -13,7 +13,7 @@
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
-| **Double VPN** | Сделано (v1): WG → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint; **`POST /double-vpn/import`** (wg-quick); API + UI. |
+| **Double VPN** | Сделано (v1): WG → NAT на ANet (+ MASQUERADE на LAN при `exclude_route_for`); peers / PSK / `.conf`+QR; LAN+public Endpoint; **`POST /double-vpn/import`**; API + UI. Мобильные: DNS/MTU/IPv4 AllowedIPs; **fwmark** ответов WG через LAN (LTE); опц. **`double_vpn_alt_ports`** (UDP 443→listen). |
 
 Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
 

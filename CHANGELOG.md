@@ -55,3 +55,7 @@
 - **`egress_first` / `switcher_full`**: при mismatch, если фактический egress ∈ `servers`, sync endpoint на него (без blind round-robin; soft без restart при живом ANet)
 - Double VPN: MASQUERADE/FORWARD WG→LAN (`eth0`) — иначе `exclude_route_for` ломает клиентов за WG (HA/Sber и т.п.)
 - Double VPN: default **`DNS = 1.1.1.1,8.8.8.8`** в клиентских `.conf`, если `double_vpn_dns` пуст (иначе mobile «connected» без резолва)
+- Double VPN: клиентские `.conf` — **MTU 1280**, **AllowedIPs = 0.0.0.0/0** (IPv4-only) для стабильного mobile
+- Double VPN: **fwmark** + LAN routing table для ответов пирам (LTE handshake не уходит в ANet TUN); **`double_vpn_fwmark`**
+- Double VPN: опц. **`double_vpn_alt_ports`** (UDP REDIRECT, default 443→listen) для операторов, режущих нестандартный порт
+- Docs/ROADMAP: Double VPN mobile/LTE (fwmark, alt ports, LAN MASQUERADE) отражены в manual / README / SECURITY / example.toml

@@ -69,6 +69,9 @@ server_runtime = "docker"
 event_webhook_urls = ["https://example/hook"]
 event_history_max = 50
 api_auth_public_extra_paths = ["/probe"]
+double_vpn_lan_iface = "eth0"
+double_vpn_fwmark = 51820
+double_vpn_alt_ports = "443,8443"
 """,
         encoding="utf-8",
     )
@@ -86,6 +89,9 @@ api_auth_public_extra_paths = ["/probe"]
     assert cfg["api_post_rate_limit_by_token"] is False
     assert cfg["event_history_max"] == 50
     assert "/probe" in cfg["api_auth_public_extra_paths"]
+    assert cfg["double_vpn_lan_iface"] == "eth0"
+    assert cfg["double_vpn_fwmark"] == 51820
+    assert cfg["double_vpn_alt_ports"] == "443,8443"
 
 
 def test_load_config_invalid_failover_falls_back(tmp_path, monkeypatch):

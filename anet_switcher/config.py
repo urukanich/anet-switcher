@@ -134,6 +134,9 @@ def load_config() -> dict:
         "double_vpn_endpoint_public": os.environ.get("ANET_DOUBLE_VPN_ENDPOINT_PUBLIC", "").strip(),
         "double_vpn_dns": (os.environ.get("ANET_DOUBLE_VPN_DNS", "").strip() or "1.1.1.1,8.8.8.8"),
         "double_vpn_anet_iface": os.environ.get("ANET_DOUBLE_VPN_ANET_IFACE", "").strip(),
+        "double_vpn_lan_iface": os.environ.get("ANET_DOUBLE_VPN_LAN_IFACE", "").strip(),
+        "double_vpn_fwmark": int(os.environ.get("ANET_DOUBLE_VPN_FWMARK", "51820")),
+        "double_vpn_alt_ports": (os.environ.get("ANET_DOUBLE_VPN_ALT_PORTS", "443").strip() or "443"),
         "double_vpn_db": os.environ.get("ANET_DOUBLE_VPN_DB", "").strip(),
         "double_vpn_data_dir": os.environ.get("ANET_DOUBLE_VPN_DATA_DIR", "").strip(),
         "double_vpn_autostart": os.environ.get("ANET_DOUBLE_VPN_AUTOSTART", "").lower() in ("1", "true", "yes"),
@@ -336,6 +339,19 @@ def load_config() -> dict:
         raw["double_vpn_dns"] = "1.1.1.1,8.8.8.8"
     if "double_vpn_anet_iface" in data:
         raw["double_vpn_anet_iface"] = str(data["double_vpn_anet_iface"]).strip()
+    if "double_vpn_lan_iface" in data:
+        raw["double_vpn_lan_iface"] = str(data["double_vpn_lan_iface"]).strip()
+    if "double_vpn_fwmark" in data:
+        raw["double_vpn_fwmark"] = int(data["double_vpn_fwmark"])
+    if "double_vpn_alt_ports" in data:
+        if data["double_vpn_alt_ports"] is None:
+            raw["double_vpn_alt_ports"] = ""
+        elif isinstance(data["double_vpn_alt_ports"], (list, tuple)):
+            raw["double_vpn_alt_ports"] = ",".join(
+                str(p).strip() for p in data["double_vpn_alt_ports"] if str(p).strip()
+            )
+        else:
+            raw["double_vpn_alt_ports"] = str(data["double_vpn_alt_ports"]).strip()
     if "double_vpn_db" in data:
         raw["double_vpn_db"] = str(data["double_vpn_db"]).strip()
     if "double_vpn_data_dir" in data:

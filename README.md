@@ -82,6 +82,7 @@ uv run pytest
 
 - Peers: API **`/double-vpn/*`** и раздел UI (если фича включена)
 - Клиентские `.conf` / QR: Endpoint **LAN** (`double_vpn_endpoint`) или **публичный** (`double_vpn_endpoint_public`) — один сервер, клиенты LAN и с улицы одновременно
+- Мобильный LTE: ответы WG уходят через LAN (**fwmark**), не в ANet TUN; в `.conf` — DNS, MTU, IPv4 `AllowedIPs`
 - Миграция с существующего **`wg-quick@wg0`**: **`POST /double-vpn/import`** (без смены уже разданных клиентских `.conf`)
 
 Подробности, cutover и безопасность — **[docs/manual.md](docs/manual.md)** → Double VPN; ключи — **`switcher.example.toml`**.

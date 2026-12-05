@@ -149,9 +149,11 @@ github_download_timeout_sec = 300
 # Клиенты подключаются к wg0; трафик NAT на ANet TUN. На remote ANet-нодах WG не ставится.
 # Env: ANET_DOUBLE_VPN, ANET_DOUBLE_VPN_PROVIDER, ANET_DOUBLE_VPN_IFACE, ANET_DOUBLE_VPN_PORT,
 #      ANET_DOUBLE_VPN_ADDRESS, ANET_DOUBLE_VPN_ENDPOINT, ANET_DOUBLE_VPN_ENDPOINT_PUBLIC,
-#      ANET_DOUBLE_VPN_DNS, ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_DB, ANET_DOUBLE_VPN_DATA_DIR,
-#      ANET_DOUBLE_VPN_AUTOSTART
-# LAN и public Endpoint — один wg0; разные клиентские .conf (UI: переключатель LAN/Public).
+#      ANET_DOUBLE_VPN_DNS, ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_LAN_IFACE,
+#      ANET_DOUBLE_VPN_FWMARK, ANET_DOUBLE_VPN_ALT_PORTS, ANET_DOUBLE_VPN_DB,
+#      ANET_DOUBLE_VPN_DATA_DIR, ANET_DOUBLE_VPN_AUTOSTART
+# LAN и public Endpoint — один wg0; разные клиентские .conf (UI: LAN/Public). Дома — LAN Endpoint; LTE — public.
+# При start: fwmark ответов через LAN; alt_ports REDIRECT (нужен WAN DNAT на роутере).
 # double_vpn_enabled = false
 # double_vpn_provider = "wireguard"
 # double_vpn_iface = "wg0"
