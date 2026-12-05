@@ -33,6 +33,11 @@ services:
       # ANET_API_BEARER_TOKEN: "сгенерируйте-длинный-секрет"
       ANET_STATE_FILE: /var/lib/anet-switcher/state.json
       ANET_SERVER_CONFIG_DB: /var/lib/anet-switcher/anet-server-config.sqlite
+      # Double VPN (WireGuard → ANet): нужен wireguard-tools в образе (уже в Dockerfile).
+      # ANET_DOUBLE_VPN: "1"
+      # ANET_DOUBLE_VPN_ENDPOINT: "192.168.1.10:51820"
+      # ANET_DOUBLE_VPN_ENDPOINT_PUBLIC: "vpn.example.com:51820"
+      # ANET_DOUBLE_VPN_AUTOSTART: "0"
     volumes:
       - ./data:/opt/anet-client
       - ./data/state:/var/lib/anet-switcher

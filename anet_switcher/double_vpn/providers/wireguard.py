@@ -143,8 +143,7 @@ def resolve_client_endpoint(cfg: dict, profile: str = "lan") -> tuple[str, str]:
     if prof == "public":
         if not pub:
             raise ValueError(
-                "не задан double_vpn_endpoint_public — нужен внешний host:port "
-                "(или скачайте конфиг с endpoint=lan)"
+                "не задан double_vpn_endpoint_public — нужен внешний host:port (или скачайте конфиг с endpoint=lan)"
             )
         return pub, "public"
     if not lan:
@@ -432,8 +431,7 @@ class WireGuardProvider(DoubleVpnProvider):
             raise ValueError("peer не найден")
         if not peer.get("private_key"):
             raise ValueError(
-                "у peer нет private_key (импортирован только pub/PSK) — "
-                "существующий клиентский .conf менять не нужно"
+                "у peer нет private_key (импортирован только pub/PSK) — существующий клиентский .conf менять не нужно"
             )
         _priv, server_pub = ensure_server_keys(cfg)
         endpoint, _prof = resolve_client_endpoint(cfg, endpoint_profile)
@@ -517,9 +515,7 @@ class WireGuardProvider(DoubleVpnProvider):
             "server_public_key": pub,
             "imported_peers": imported,
             "peer_count": len(imported),
-            "suggested_toml": {
-                k: v for k, v in suggested.items() if v is not None and v != ""
-            },
+            "suggested_toml": {k: v for k, v in suggested.items() if v is not None and v != ""},
             "migration_note": (
                 "Остановите wg-quick@wg0 перед POST /double-vpn/start: "
                 "systemctl disable --now wg-quick@wg0. "

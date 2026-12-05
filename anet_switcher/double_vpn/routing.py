@@ -65,7 +65,21 @@ def apply_nat(cfg: dict) -> dict[str, Any]:
     # FORWARD wg → anet
     for args in (
         ["iptables", "-C", "FORWARD", "-i", wg, "-o", anet, "-j", "ACCEPT"],
-        ["iptables", "-C", "FORWARD", "-i", anet, "-o", wg, "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        [
+            "iptables",
+            "-C",
+            "FORWARD",
+            "-i",
+            anet,
+            "-o",
+            wg,
+            "-m",
+            "state",
+            "--state",
+            "RELATED,ESTABLISHED",
+            "-j",
+            "ACCEPT",
+        ],
         [
             "iptables",
             "-t",
@@ -107,7 +121,21 @@ def remove_nat(cfg: dict) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
     for args in (
         ["iptables", "-D", "FORWARD", "-i", wg, "-o", anet, "-j", "ACCEPT"],
-        ["iptables", "-D", "FORWARD", "-i", anet, "-o", wg, "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        [
+            "iptables",
+            "-D",
+            "FORWARD",
+            "-i",
+            anet,
+            "-o",
+            wg,
+            "-m",
+            "state",
+            "--state",
+            "RELATED,ESTABLISHED",
+            "-j",
+            "ACCEPT",
+        ],
         [
             "iptables",
             "-t",
@@ -127,5 +155,12 @@ def remove_nat(cfg: dict) -> dict[str, Any]:
         ],
     ):
         code, out, err = _run(args)
-        steps.append({"step": " ".join(args), "ok": code == 0 or "No chain" in err or "does a matching rule" in err.lower(), "rc": code, "stderr": err})
+        steps.append(
+            {
+                "step": " ".join(args),
+                "ok": code == 0 or "No chain" in err or "does a matching rule" in err.lower(),
+                "rc": code,
+                "stderr": err,
+            }
+        )
     return {"ok": True, "steps": steps, "wg_iface": wg, "anet_iface": anet}

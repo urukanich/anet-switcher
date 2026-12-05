@@ -35,6 +35,7 @@
 - **Double VPN** (WireGuard v1): outer WG на хосте → NAT на ANet; **`/double-vpn/*`**, peers `.conf`/QR, UI, `wireguard-tools` в Docker
 - Double VPN: PSK, dual-stack Address, **`POST /double-vpn/import`** из wg-quick conf (миграция без смены клиентских `.conf`)
 - Double VPN: LAN + public Endpoint (`double_vpn_endpoint_public`, `?endpoint=lan|public`) в `.conf`/QR и UI
+- Документация: README / manual / ROADMAP / SECURITY / example.toml / compose — Double VPN (LAN+public, import)
 
 ### Fixed
 

@@ -2,7 +2,7 @@
 
 Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**: в первую очередь по **egress IP ≠ IP текущего сервера**; handshake ANet — диагностика (и запасной критерий, если egress недоступен). При смене — обновление активного endpoint в `client.toml` (**`[[servers]].dsn`**, плюс legacy `[main] address` если есть) и **`systemctl restart anet-client`**.
 
-Совместимость с **ANet ≥0.7**: формат клиента с **`[[servers]]` + `dsn`**, UDP handshake с frag-заголовком; API свитчера по-прежнему отдаёт **`host:port`**. Старые `client.toml` с одним `address` поддерживаются (свитчер сам допишет `[[servers]]` из списка `servers`). События (**GET /events**, webhooks), **`failover_policy`**, Docker (fat-container + remote `server_runtime`) и веб-кабинет **`/ui/`** — в **docs/manual.md**.
+Совместимость с **ANet ≥0.7**: формат клиента с **`[[servers]]` + `dsn`**, UDP handshake с frag-заголовком; API свитчера по-прежнему отдаёт **`host:port`**. Старые `client.toml` с одним `address` поддерживаются (свитчер сам допишет `[[servers]]` из списка `servers`). События (**GET /events**, webhooks), **`failover_policy`**, Docker (fat-container + remote `server_runtime`), веб-кабинет **`/ui/`** и опциональный **Double VPN** (WireGuard на хосте → NAT на ANet) — в **docs/manual.md**.
 
 Проект сделан для **автоматизации и развёртывания** в экосистеме **[ANet](https://github.com/ZeroTworu/anet)** (Rust VPN client/server): свитчер на машине с **anet-client**, несколько **anet-server**, опционально bootstrap нод, проверка и установка релизов с GitHub, HTTP API — чтобы при сбоях и обновлениях реже править конфиги вручную.
 
@@ -75,6 +75,16 @@ uv run pytest
 - **`egress_check_url`** — URL, отдающий только внешний IP (например **`https://api.ipify.org`**)
 
 Остальные ключи и переменные окружения — в **`switcher.example.toml`** и **[docs/manual.md](docs/manual.md)**.
+
+## Double VPN (опционально)
+
+На хосте свитчера можно поднять **WireGuard** (`wg0`): клиенты входят по WG, интернет уходит через **anet-client**. По умолчанию выключено (`double_vpn_enabled = false`). Нужны **`wireguard-tools`**, `NET_ADMIN` / iptables.
+
+- Peers: API **`/double-vpn/*`** и раздел UI (если фича включена)
+- Клиентские `.conf` / QR: Endpoint **LAN** (`double_vpn_endpoint`) или **публичный** (`double_vpn_endpoint_public`) — один сервер, клиенты LAN и с улицы одновременно
+- Миграция с существующего **`wg-quick@wg0`**: **`POST /double-vpn/import`** (без смены уже разданных клиентских `.conf`)
+
+Подробности, cutover и безопасность — **[docs/manual.md](docs/manual.md)** → Double VPN; ключи — **`switcher.example.toml`**.
 
 ## Базовый bootstrap ноды (кратко)
 

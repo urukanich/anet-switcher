@@ -13,7 +13,7 @@
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
-| **Double VPN** | Сделано (v1): WireGuard на хосте свитчера → NAT на ANet; peers CRUD / `.conf` / QR; API **`/double-vpn/*`** + UI. Later: multi-iface, другие провайдеры (`providers/`). |
+| **Double VPN** | Сделано (v1): WG → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint; **`POST /double-vpn/import`** (wg-quick); API + UI. Later: multi-iface, другие провайдеры. |
 
 Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
 
@@ -23,7 +23,7 @@ Failover и обогащение API опираются на **egress IP**, **AN
 
 | # | Тема | Кратко |
 |---|------|--------|
-| Q.1 | **Coverage** | Сейчас floor CI **~38%** / факт **~40%**. Дальше: mocked маршруты **`main`**, handshake/process в **`checker`**, поднять `--cov-fail-under` ступенями. |
+| Q.1 | **Coverage** | Floor CI **~38%** / факт **~43%**. Дальше: mocked маршруты **`main`**, handshake/process в **`checker`**, поднять `--cov-fail-under` ступенями. |
 | Q.2 | **SSH-моки** | Фикстуры вместо живого Paramiko: **`remote_ssh`**, **`server_bootstrap`**, **`server_configure`**, **`updates_apply`**, migrate — стабильные unit/API-тесты без нод. |
 
 ---

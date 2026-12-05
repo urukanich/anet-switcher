@@ -145,9 +145,10 @@ github_download_timeout_sec = 300
 # --- Double VPN (WireGuard на хосте свитчера → выход через ANet) ---
 # Клиенты подключаются к wg0; трафик NAT на ANet TUN. На remote ANet-нодах WG не ставится.
 # Env: ANET_DOUBLE_VPN, ANET_DOUBLE_VPN_PROVIDER, ANET_DOUBLE_VPN_IFACE, ANET_DOUBLE_VPN_PORT,
-#      ANET_DOUBLE_VPN_ADDRESS, ANET_DOUBLE_VPN_ENDPOINT, ANET_DOUBLE_VPN_DNS,
-#      ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_DB, ANET_DOUBLE_VPN_DATA_DIR,
+#      ANET_DOUBLE_VPN_ADDRESS, ANET_DOUBLE_VPN_ENDPOINT, ANET_DOUBLE_VPN_ENDPOINT_PUBLIC,
+#      ANET_DOUBLE_VPN_DNS, ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_DB, ANET_DOUBLE_VPN_DATA_DIR,
 #      ANET_DOUBLE_VPN_AUTOSTART
+# LAN и public Endpoint — один wg0; разные клиентские .conf (UI: переключатель LAN/Public).
 # double_vpn_enabled = false
 # double_vpn_provider = "wireguard"
 # double_vpn_iface = "wg0"
