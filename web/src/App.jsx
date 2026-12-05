@@ -535,6 +535,7 @@ function Configure({ show }) {
 function Migrate({ show }) {
   const [hosts, setHosts] = useState("");
   const [dry, setDry] = useState(true);
+  const [installDocker, setInstallDocker] = useState(false);
   const [out, setOut] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -547,7 +548,11 @@ function Migrate({ show }) {
         .filter(Boolean);
       const r = await api("/servers/migrate-to-docker", {
         method: "POST",
-        body: JSON.stringify({ hosts: list.length ? list : null, dry_run: dry }),
+        body: JSON.stringify({
+          hosts: list.length ? list : null,
+          dry_run: dry,
+          install_docker: installDocker,
+        }),
       });
       setOut(r);
       show(r.ok ? (dry ? "dry-run ok" : "migrate ok") : r.error || "migrate fail", r.ok ? "ok" : "err");
@@ -562,7 +567,10 @@ function Migrate({ show }) {
   return (
     <>
       <h1>Migrate to Docker</h1>
-      <p className="lead">systemd → Docker Compose на удалённых нодах (бэкап и откат при сбое).</p>
+      <p className="lead">
+        systemd → Docker Compose на удалённых нодах (бэкап и откат при сбое). Проверяются docker и{" "}
+        <span className="mono">docker compose</span>.
+      </p>
       <div className="panel">
         <div className="field">
           <label>hosts (пусто = все из servers)</label>
@@ -570,6 +578,14 @@ function Migrate({ show }) {
         </div>
         <label>
           <input type="checkbox" checked={dry} onChange={(e) => setDry(e.target.checked)} /> dry_run
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={installDocker}
+            onChange={(e) => setInstallDocker(e.target.checked)}
+          />{" "}
+          install_docker (Ubuntu/Debian: поставить docker/compose если нет)
         </label>
         <div className="row">
           <button className="primary" type="button" disabled={busy} onClick={run}>

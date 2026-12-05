@@ -367,6 +367,13 @@ class MigrateToDockerBody(BaseModel):
         description="null — все хосты из servers; иначе IP/имена как в POST /servers/restart",
     )
     dry_run: bool = Field(False, description="true: только план без изменений на нодах")
+    install_docker: bool = Field(
+        False,
+        description=(
+            "true: если нет docker и/или `docker compose` — поставить на ноде (Ubuntu/Debian, apt). "
+            "По умолчанию false: только проверка и ошибка docker_or_compose_missing"
+        ),
+    )
     confirm: bool = Field(False, description="При api_dangerous_post_confirm — явное подтверждение")
 
 
@@ -1510,7 +1517,8 @@ def servers_configure_rollback(body: ServersConfigureRollbackBody = Body(default
 def servers_migrate_to_docker(body: MigrateToDockerBody = Body(default_factory=MigrateToDockerBody)):
     """
     Миграция anet-server с systemd на Docker Compose на выбранных хостах.
-    Нужны remote_management_enabled и docker на ноде. Событие kind=migrate_to_docker.
+    Нужны remote_management_enabled; docker+compose на ноде (или install_docker=true).
+    Событие kind=migrate_to_docker.
     """
     cfg = load_config()
     err = _require_remote_mgmt(cfg)
@@ -1524,13 +1532,19 @@ def servers_migrate_to_docker(body: MigrateToDockerBody = Body(default_factory=M
     try:
         from anet_switcher.migrate_to_docker import run_migrate_to_docker
 
-        out = run_migrate_to_docker(cfg, body.hosts, dry_run=bool(body.dry_run))
+        out = run_migrate_to_docker(
+            cfg,
+            body.hosts,
+            dry_run=bool(body.dry_run),
+            install_docker=bool(body.install_docker),
+        )
         emit_event(
             "migrate_to_docker",
             bool(out.get("ok")),
             {
                 "hosts": body.hosts,
                 "dry_run": bool(body.dry_run),
+                "install_docker": bool(body.install_docker),
                 "error": out.get("error"),
                 "results_ok": sum(1 for r in (out.get("results") or []) if r.get("ok")),
                 "results_total": len(out.get("results") or []),

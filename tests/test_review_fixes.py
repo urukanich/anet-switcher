@@ -33,7 +33,7 @@ def test_migrate_stop_failure_aborts(monkeypatch, base_cfg):
     def fake_run(host, port, user, key, cmd, timeout):
         calls["n"] += 1
         if "DOCKER=" in cmd or "test -f" in cmd:
-            return 0, "DOCKER=1\nBIN=1\nTOML=1\n", ""
+            return 0, "DOCKER=1\nCOMPOSE=1\nBIN=1\nTOML=1\n", ""
         if "systemctl stop" in cmd:
             return 1, "", "unit busy"
         return 0, "", ""

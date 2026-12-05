@@ -20,6 +20,7 @@
 - Локальный lifecycle клиента: **`client_runtime`** `systemd` | `process`
 - Egress: **`egress_via_iface`** (default `anet-client`) — не принимать домашний WAN как ok; process-runtime reap orphan/zombie
 - Remote anet-server compose: cwd + `NET_ADMIN`/`/dev/net/tun` (без `--config`)
+- **`POST /servers/migrate-to-docker`**: probe **`docker compose`**; opt-in **`install_docker`** (Ubuntu/Debian)
 
 ### Security
 
