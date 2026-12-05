@@ -1,100 +1,113 @@
 # ANet Switcher
 
-Сервис на **Python + FastAPI**, который при обрыве VPN переключает клиент **anet-client** на следующий сервер по схеме **round-robin**: в первую очередь по **egress IP ≠ IP текущего сервера**; handshake ANet — диагностика (и запасной критерий, если egress недоступен). При смене — обновление активного endpoint в `client.toml` (**`[[servers]].dsn`**, плюс legacy `[main] address` если есть) и **`systemctl restart anet-client`**.
+Сервис на **Python + FastAPI** для экосистемы **[ANet](https://github.com/ZeroTworu/anet)**: на машине с **anet-client** следит за VPN и при обрыве переключает endpoint по **round-robin** (в первую очередь по **egress IP**; handshake ANet — диагностика и запасной критерий). При смене обновляет активный сервер в `client.toml` (`[[servers]].dsn`, плюс legacy `[main] address`) и перезапускает клиент (`systemd` или **process** в Docker).
 
-Совместимость с **ANet ≥0.7**: формат клиента с **`[[servers]]` + `dsn`**, UDP handshake с frag-заголовком; API свитчера по-прежнему отдаёт **`host:port`**. Старые `client.toml` с одним `address` поддерживаются (свитчер сам допишет `[[servers]]` из списка `servers`). События (**GET /events**, webhooks), **`failover_policy`**, Docker (fat-container + remote `server_runtime`), веб-кабинет **`/ui/`** и опциональный **Double VPN** (WireGuard на хосте → NAT на ANet) — в **docs/manual.md**.
+Совместимость с **ANet ≥0.7**. Актуальная версия — последний тег на **[GitHub Releases](https://github.com/urukanich/anet-switcher/releases)**. Для продакшена берите **релизный тег**, а не ветку **`master`/`main`**: там может быть незавершённая разработка.
 
-Проект сделан для **автоматизации и развёртывания** в экосистеме **[ANet](https://github.com/ZeroTworu/anet)** (Rust VPN client/server): свитчер на машине с **anet-client**, несколько **anet-server**, опционально bootstrap нод, проверка и установка релизов с GitHub, HTTP API — чтобы при сбоях и обновлениях реже править конфиги вручную.
+### Что умеет сейчас
+
+- Failover: **`failover_policy`**, grace/streak, **align_egress**
+- Наблюдаемость: **`/status`**, **`/servers/status`**, **`/client/stats`**, **`/metrics/speed`**, **`/events`** (+ webhooks)
+- Веб-кабинет **`/ui/`**, OpenAPI **`/docs`**
+- Docker fat-container (свитчер + anet-client); remote **`server_runtime=docker`**, migrate нод
+- Bootstrap / configure серверов по SSH, проверка и apply релизов ANet с GitHub
+- Опциональный **Double VPN**: WireGuard на хосте → NAT на ANet (peers, `.conf`/QR, LAN+public Endpoint, LTE/fwmark)
+- Backup API, rate limit / confirm на опасные POST, audit с **actor**
 
 | Документ | Содержание |
 |----------|------------|
-| **[docs/manual.md](docs/manual.md)** | Конфигурация, переменные окружения, SSH, systemd, полный список **API**, поведение, безопасность |
-| **[docs/bootstrap.md](docs/bootstrap.md)** | Первичная установка **anet-server**, два пайплайна (с нуля / существующие ноды), плейсхолдеры, флаги **`anet_server_*`** |
-| **[ROADMAP.md](ROADMAP.md)** | Планы развития |
-| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Dev-setup, checks, layout пакета |
+| **[docs/manual.md](docs/manual.md)** | Конфиг, env, Docker, systemd, полный **API**, безопасность |
+| **[docs/bootstrap.md](docs/bootstrap.md)** | Установка **anet-server**, пайплайны bootstrap |
+| **[ROADMAP.md](ROADMAP.md)** | Планы |
 | **[CHANGELOG.md](CHANGELOG.md)** | История релизов |
-| **`switcher.example.toml`** | Пример всех ключей TOML |
-| **`pyproject.toml`** / **`uv.lock`** | Зависимости, Ruff, pytest, mypy; установка: **`uv sync --group dev`** |
-| **`requirements.txt`** | Пинны для `pip` / `install-ubuntu.sh` (экспорт из uv) |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Dev-setup |
+| **`switcher.example.toml`** | Пример ключей TOML |
+| **`docker-compose.yml`** / **`Dockerfile`** | Рекомендуемый запуск |
+| **`pyproject.toml`** / **`uv.lock`** | Зависимости; **`uv sync --group dev`** |
 
 ## Требования
 
-- **Ubuntu Server** (или близкий Debian + **systemd**), Python **3.10+**
-- Установленный и настроенный **anet-client** (**`anet-client.service`**)
-- Общий **`client.toml`** с ключами; все адреса из **`servers`** должны принимать те же ключи
+- **Ubuntu Server** (или близкий Debian), Docker **или** Python **3.10+** + **systemd**
+- Настроенный **anet-client** и общий **`client.toml`**; адреса из **`servers`** принимают те же ключи
+- Для Docker: **`NET_ADMIN`**, **`/dev/net/tun`**, обычно **`network_mode: host`**
 
-## Быстрый запуск
+## Установка
 
-### Вариант A: скрипт (рекомендуется)
+**Предпочтительно:** артефакт/дерево с **[Releases](https://github.com/urukanich/anet-switcher/releases)** (тег вроде `v0.9.0`). Не клонируйте «голый» `master` для боевого хоста.
 
 ```bash
-git clone https://github.com/urukanich/anet-switcher.git /opt/anet-switcher
+# подставьте тег с страницы Releases, например v1.2.3
+VER=vX.Y.Z
+curl -fsSL -o /tmp/anet-switcher.tgz \
+  "https://github.com/urukanich/anet-switcher/archive/refs/tags/${VER}.tar.gz"
+sudo mkdir -p /opt/anet-switcher
+sudo tar -xzf /tmp/anet-switcher.tgz -C /opt/anet-switcher --strip-components=1
+```
+
+Либо: `git clone --branch <tag> --depth 1 https://github.com/urukanich/anet-switcher.git /opt/anet-switcher`.
+
+### Вариант A: Docker (рекомендуется)
+
+Свитчер и **anet-client** в одном fat-container (`client_runtime=process`).
+
+```bash
 cd /opt/anet-switcher
+mkdir -p data/state
+# switcher.toml + client.toml (+ ключи) → ./data/
+# ориентир: switcher.example.toml → data/switcher.toml
+sudo docker compose up -d --build
+```
+
+Кабинет: **`http://<host>:8765/ui/`**. Double VPN: в compose/env задайте **`ANET_DOUBLE_VPN=1`** (в образе уже есть `wireguard-tools`). Подробности — **[docs/manual.md](docs/manual.md)** → Docker.
+
+Уже крутите свитчер на **systemd** и хотите уйти в контейнер: **`scripts/migrate-host-to-docker.sh`** (на хосте от root).
+
+Обновление: снова возьмите **новый релизный тег** (или его tarball), подставьте дерево и **`docker compose up -d --build`**. Не опирайтесь на `git pull` с `master`.
+
+### Вариант B: systemd (`install-ubuntu.sh`)
+
+Если Docker не нужен:
+
+```bash
+cd /opt/anet-switcher   # дерево с релизного тега, см. выше
 sudo ./scripts/install-ubuntu.sh --install-apt-deps
 ```
 
-Скрипт создаёт **`venv`**, ставит зависимости, при необходимости кладёт черновик **`switcher.toml`** в **`/opt/anet-client/`**, пишет **systemd**-unit и делает **`enable --now`**. Параметры: **`./scripts/install-ubuntu.sh --help`**.
+Скрипт создаёт **`venv`**, зависимости, черновик **`switcher.toml`**, unit и **`enable --now`**. Справка: **`./scripts/install-ubuntu.sh --help`**. Обновление развёрнутой копии — **[docs/manual.md](docs/manual.md)** → «Обновление уже развёрнутой копии» (снова с **релиза**, не с `master`).
 
-Уже стоит старая версия в **`/opt/anet-switcher`** — см. **[docs/manual.md](docs/manual.md)** → **«Обновление уже развёрнутой копии»** (`git pull` + **`pip install -r requirements.txt`** в существующем **`venv`**, без затирания **`switcher.toml`**).
-
-### Вариант B: вручную
-
-```bash
-cd /opt/anet-switcher   # каталог с репозиторием
-python3 -m venv venv
-./venv/bin/pip install -r requirements.txt
-# либо: uv sync   (нужен https://docs.astral.sh/uv/)
-sudo cp switcher.example.toml /opt/anet-client/switcher.toml
-# отредактируйте /opt/anet-client/switcher.toml — см. ниже
-sudo ANET_SWITCHER_CONFIG=/opt/anet-client/switcher.toml ./venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765 --workers 1
-```
-
-### Разработка (uv + ruff + pytest)
+### Разработка
 
 ```bash
 uv sync --group dev
-pre-commit install   # опционально: ruff на commit
-uv run ruff check .
-uv run ruff format .
-uv run mypy
-uv run pytest
+pre-commit install   # опционально
+uv run ruff check . && uv run ruff format . && uv run mypy && uv run pytest
 ```
 
-Пакет: **`anet_switcher/`**; совместимый entrypoint — корневой **`main.py`** (`uvicorn main:app`). CI: **`.github/workflows/ci.yml`** (ruff + mypy + pytest на Python 3.10/3.12).
-
-Для постоянной работы оформите **systemd** (пример в **`anet-switcher.service`**, пути поправьте под себя) — пошагово в **[docs/manual.md](docs/manual.md)**.
+Пакет: **`anet_switcher/`**; entrypoint — **`main:app`**. CI: **`.github/workflows/ci.yml`**.
 
 ## Минимальная конфигурация
 
-В **`switcher.toml`** (путь задаётся **`ANET_SWITCHER_CONFIG`** или лежит рядом с **`main.py`**) как минимум:
+В **`switcher.toml`** (`ANET_SWITCHER_CONFIG` или путь по умолчанию) как минимум:
 
-- **`client_toml_path`** — ваш **`client.toml`**
-- **`anet_service_name`** — юнит клиента (часто **`anet-client`**)
-- **`servers`** — список **`host:port`** в порядке round-robin (лучше **≥ 2** сервера)
-- **`check_interval_sec`** — интервал проверок (в коде не меньше **15**)
-- **`egress_check_url`** — URL, отдающий только внешний IP (например **`https://api.ipify.org`**)
+- **`client_toml_path`**, **`anet_service_name`** (для systemd) / **`client_runtime`**
+- **`servers`** — список **`host:port`** (лучше **≥ 2**)
+- **`check_interval_sec`** (в коде не меньше **15**)
+- **`egress_check_url`** — URL, отдающий только внешний IP
 
-Остальные ключи и переменные окружения — в **`switcher.example.toml`** и **[docs/manual.md](docs/manual.md)**.
+Остальное — **`switcher.example.toml`** и **[docs/manual.md](docs/manual.md)**.
 
 ## Double VPN (опционально)
 
-На хосте свитчера можно поднять **WireGuard** (`wg0`): клиенты входят по WG, интернет уходит через **anet-client**. По умолчанию выключено (`double_vpn_enabled = false`). Нужны **`wireguard-tools`**, `NET_ADMIN` / iptables.
+WireGuard (`wg0`) на хосте свитчера: клиенты → WG → интернет через **anet-client**. По умолчанию выкл. (`double_vpn_enabled` / **`ANET_DOUBLE_VPN`**).
 
-- Peers: API **`/double-vpn/*`** и раздел UI (если фича включена)
-- Клиентские `.conf` / QR: Endpoint **LAN** (`double_vpn_endpoint`) или **публичный** (`double_vpn_endpoint_public`) — один сервер, клиенты LAN и с улицы одновременно
-- Мобильный LTE: ответы WG уходят через LAN (**fwmark**), не в ANet TUN; в `.conf` — DNS, MTU, IPv4 `AllowedIPs`
-- Миграция с существующего **`wg-quick@wg0`**: **`POST /double-vpn/import`** (без смены уже разданных клиентских `.conf`)
+- API **`/double-vpn/*`** и раздел UI
+- `.conf` / QR: Endpoint **LAN** или **public**; PSK; import из **`wg-quick`**
+- Мобильный LTE: ответы WG через LAN (**fwmark**); опц. **`double_vpn_alt_ports`** (UDP 443→listen)
 
-Подробности, cutover и безопасность — **[docs/manual.md](docs/manual.md)** → Double VPN; ключи — **`switcher.example.toml`**.
+Подробности — **[docs/manual.md](docs/manual.md)** → Double VPN.
 
-## Базовый bootstrap ноды (кратко)
+## Bootstrap ноды (кратко)
 
-Чтобы поставить **anet-server** на «пустую» машину по SSH (zip с GitHub, **`server.toml`**, unit), нужны во **`switcher.toml`**:
+**`remote_management_enabled`**, **`anet_server_bootstrap_enabled`**, SSH-ключ → **POST /servers/bootstrap** (и stack). Полный разбор — **[docs/bootstrap.md](docs/bootstrap.md)**.
 
-- **`remote_management_enabled = true`**
-- **`anet_server_bootstrap_enabled = true`**
-- SSH-ключ на свитчере и доступ **`ssh-copy-id`** на ноду (см. **[docs/manual.md](docs/manual.md)** → настройка SSH)
-
-Затем вызывается **POST /servers/bootstrap** с телом **`host`**, **`version`**, **`anet_listen`** и т.д. Полный разбор тел **bootstrap** / **bootstrap/stack**, allowlist, шаблоны и работа с SQLite — **[docs/bootstrap.md](docs/bootstrap.md)** и **GET /docs** на запущенном сервисе.
-
-**Важно:** один процесс **uvicorn** (**`--workers 1`**). Не открывайте API в интернет без **firewall** / **reverse proxy** и при необходимости **`api_auth_enabled`** — см. **[docs/manual.md](docs/manual.md)** → безопасность.
+**Важно:** один процесс **uvicorn** (`--workers 1`). Не открывайте API в интернет без firewall / reverse proxy и при необходимости **`api_auth_enabled`** — **[docs/manual.md](docs/manual.md)** / **[SECURITY.md](SECURITY.md)**.

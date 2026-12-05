@@ -38,6 +38,7 @@ Failover и обогащение API опираются на **egress IP**, **AN
 | D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
 | D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь (сейчас — rsync + `docker compose build` на хосте; **`POST /updates/apply`** обновляет ANet-бинарники, не образ свитчера). |
 | D.4 | **Мониторинг пула с underlay** | Сейчас handshake/SSH/ICMP до **активного** сервера идут с LAN/WAN (`exclude_route` → eth0), а до **остальных** из `servers` — через `anet-client`. Нужно проверять **весь** пул с реального underlay (провайдер/eth0), как при будущем switch: bind/fwmark/policy routing или временный exclude на probe. Egress-check по-прежнему через TUN (`egress_via_iface`). |
+| D.5 | **Split tunnel (оба слоя)** | Раздельная маршрутизация: часть префиксов (LAN, локальные/региональные сети, выбранные сервисы) — через underlay/WAN, остальной трафик — через double VPN. **Слой B** (bridge): профили/списки поверх уже существующего `exclude_route_for` + LAN MASQUERADE. **Слой A** (клиент): опциональный `AllowedIPs` в выдаваемых `.conf`/QR (глобально и per-peer). Согласовать DNS со схемой; UI-редактор списков — по желанию позже. |
 
 ---
 
