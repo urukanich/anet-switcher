@@ -437,12 +437,19 @@ class WireGuardProvider(DoubleVpnProvider):
         endpoint, _prof = resolve_client_endpoint(cfg, endpoint_profile)
         # Без DNS при AllowedIPs=0.0.0.0/0 мобильные клиенты «подключены», но без интернета по имени.
         dns = (cfg.get("double_vpn_dns") or "").strip() or "1.1.1.1,8.8.8.8"
-        client_addr = _client_interface_address(peer)
+        # IPv4-only tunnel + MTU 1280: на LTE/CGNAT ::/0 и крупный MTU часто дают «есть handshake, нет веба».
+        client_addr = (peer.get("address") or "").strip() or _client_interface_address(peer)
+        if "," in client_addr:
+            # берём только IPv4 Address для клиентского conf
+            v4 = next((p.strip() for p in client_addr.split(",") if ":" not in p.split("/")[0]), None)
+            if v4:
+                client_addr = v4
         lines = [
             "[Interface]",
             f"PrivateKey = {peer['private_key']}",
             f"Address = {client_addr}",
             f"DNS = {dns}",
+            "MTU = 1280",
         ]
         lines += [
             "",
@@ -453,7 +460,7 @@ class WireGuardProvider(DoubleVpnProvider):
             lines.append(f"PresharedKey = {peer['preshared_key']}")
         lines += [
             f"Endpoint = {endpoint}",
-            "AllowedIPs = 0.0.0.0/0,::/0",
+            "AllowedIPs = 0.0.0.0/0",
             "PersistentKeepalive = 25",
             "",
         ]
