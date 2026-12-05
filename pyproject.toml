@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anet-switcher"
-version = "0.8.0"
+version = "0.9.0"
 description = "ANet Switcher — round-robin failover for anet-client (FastAPI)"
 readme = "README.md"
 license = "MIT"
