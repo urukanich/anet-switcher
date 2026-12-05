@@ -37,6 +37,7 @@ Failover и обогащение API опираются на **egress IP**, **AN
 | D.1 | **Double VPN multi-iface** | Несколько WG-интерфейсов / профилей на одном хосте (сейчас один `wg0`-контур). |
 | D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
 | D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь (сейчас — rsync + `docker compose build` на хосте; **`POST /updates/apply`** обновляет ANet-бинарники, не образ свитчера). |
+| D.4 | **Мониторинг пула с underlay** | Сейчас handshake/SSH/ICMP до **активного** сервера идут с LAN/WAN (`exclude_route` → eth0), а до **остальных** из `servers` — через `anet-client`. Нужно проверять **весь** пул с реального underlay (провайдер/eth0), как при будущем switch: bind/fwmark/policy routing или временный exclude на probe. Egress-check по-прежнему через TUN (`egress_via_iface`). |
 
 ---
 
