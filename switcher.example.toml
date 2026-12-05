@@ -27,6 +27,9 @@ check_interval_sec = 60
 # URL для определения текущего внешнего IP (должен возвращать только IP)
 egress_check_url = "https://api.ipify.org"
 egress_check_timeout_sec = 10
+# Требовать маршрут через TUN перед egress-check (иначе домашний WAN даёт ложный mismatch).
+# Пусто / "off" — выключить. По умолчанию anet-client.
+# egress_via_iface = "anet-client"
 
 # --- GET /client/stats и GET /stats: трафик клиента (опционально) ---
 # Нужен хотя бы один источник: JSON-файл (если anet-client или скрипт пишет метрики) и/или

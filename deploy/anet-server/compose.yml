@@ -5,6 +5,8 @@
 #   {install_dir}/compose/compose.yml  — этот файл
 #
 # Обновление: SFTP бинарника → docker compose restart (без rebuild).
+# anet-server читает server.toml из working_dir (без --config).
+# Для TUN: NET_ADMIN + /dev/net/tun.
 
 services:
   anet-server:
@@ -12,7 +14,12 @@ services:
     container_name: anet-server
     restart: unless-stopped
     network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    working_dir: /etc/anet-server
     volumes:
       - ../config:/etc/anet-server:ro
       - ../anet-server:/usr/local/bin/anet-server:ro
-    command: ["/usr/local/bin/anet-server", "--config", "/etc/anet-server/server.toml"]
+    command: ["/usr/local/bin/anet-server"]

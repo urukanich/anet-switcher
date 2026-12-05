@@ -35,4 +35,5 @@ WORKDIR /etc/anet-server
 EXPOSE 8443/udp 8443/tcp
 
 ENTRYPOINT ["/opt/anet-server/anet-server"]
-CMD ["--config", "/etc/anet-server/server.toml"]
+# server.toml берётся из WORKDIR (/etc/anet-server), без --config
+CMD []

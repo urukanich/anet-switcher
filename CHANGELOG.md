@@ -18,6 +18,8 @@
 
 - ANet ≥0.7: `[[servers]]` / `dsn`, frag-handshake, автодописывание блоков
 - Локальный lifecycle клиента: **`client_runtime`** `systemd` | `process`
+- Egress: **`egress_via_iface`** (default `anet-client`) — не принимать домашний WAN как ok; process-runtime reap orphan/zombie
+- Remote anet-server compose: cwd + `NET_ADMIN`/`/dev/net/tun` (без `--config`)
 
 ### Security
 

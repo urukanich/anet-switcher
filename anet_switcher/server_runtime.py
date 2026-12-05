@@ -126,16 +126,22 @@ def builtin_compose_yml(cfg: dict, image: str = "debian:bookworm-slim") -> str:
     Обновление = SFTP бинарника + docker compose restart (без rebuild образа).
     """
     bin_name = (cfg.get("anet_server_binary_name") or "anet-server").strip() or "anet-server"
+    # Current anet-server reads server.toml from cwd (no --config). TUN needs NET_ADMIN + /dev/net/tun.
     return f"""services:
   anet-server:
     image: {image}
     container_name: anet-server
     restart: unless-stopped
     network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    working_dir: /etc/anet-server
     volumes:
       - ../config:/etc/anet-server:ro
       - ../{bin_name}:/usr/local/bin/anet-server:ro
-    command: ["/usr/local/bin/anet-server", "--config", "/etc/anet-server/server.toml"]
+    command: ["/usr/local/bin/anet-server"]
 """
 
 

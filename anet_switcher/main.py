@@ -589,7 +589,12 @@ def _run_check_loop():
             else:
                 anet_msg = "нет ключей в client.toml"
 
-            egress_ok, egress_ip = get_egress_ip(egress_url, timeout_sec=egress_timeout)
+            via_iface = (cfg.get("egress_via_iface") or "anet-client").strip() or None
+            egress_ok, egress_ip = get_egress_ip(
+                egress_url,
+                timeout_sec=egress_timeout,
+                via_iface=via_iface,
+            )
             server_ip = get_server_ip(host) if host else None
             egress_matches = bool(egress_ok and server_ip and (egress_ip.strip() == server_ip.strip()))
             policy = normalize_failover_policy(cfg.get("failover_policy"))

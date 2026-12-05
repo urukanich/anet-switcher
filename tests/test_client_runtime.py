@@ -1,5 +1,6 @@
 from anet_switcher.checker import (
     client_service_action,
+    get_egress_ip,
     normalize_client_runtime,
     process_client_action,
     restart_anet_client,
@@ -33,6 +34,10 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
 
     monkeypatch.setattr("anet_switcher.checker.subprocess.Popen", lambda *a, **k: FakeProc())
     monkeypatch.setattr("anet_switcher.checker._pid_looks_like_client", lambda pid, binary: pid > 1)
+    monkeypatch.setattr("anet_switcher.checker._matching_client_pids", lambda binary: [])
+    monkeypatch.setattr("anet_switcher.checker._install_sigchld_reaper", lambda: None)
+    monkeypatch.setattr("anet_switcher.checker._reap_pid", lambda pid: None)
+    monkeypatch.setattr("anet_switcher.checker._pid_is_zombie", lambda pid: False)
     alive = {"4242": True}
 
     def fake_kill(pid, sig=0):
@@ -59,6 +64,34 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
     ok, msg = process_client_action(base_cfg, "stop")
     assert ok, msg
     assert not pid_file.exists()
+
+
+def test_get_egress_ip_via_iface_not_ready(monkeypatch):
+    class FakePath:
+        def __init__(self, p):
+            self.p = str(p)
+
+        def is_dir(self):
+            return self.p == "/sys/class/net"
+
+        def exists(self):
+            return self.p == "/sys/class/net/anet-client"
+
+    monkeypatch.setattr("anet_switcher.checker.Path", FakePath)
+    monkeypatch.setattr("anet_switcher.checker.route_output_dev", lambda dest="1.1.1.1": "eth0")
+    ok, msg = get_egress_ip("https://api.ipify.org", via_iface="anet-client")
+    assert ok is False
+    assert "anet-client" in msg
+
+
+def test_pid_alive_false_for_zombie(monkeypatch):
+    import anet_switcher.checker as ch
+
+    monkeypatch.setattr(ch, "_pid_is_zombie", lambda pid: pid == 9)
+    reaped = []
+    monkeypatch.setattr(ch, "_reap_pid", lambda pid: reaped.append(pid))
+    assert ch._pid_alive(9) is False
+    assert reaped == [9]
 
 
 def test_client_service_action_routes_to_systemd(monkeypatch, base_cfg):

@@ -180,8 +180,48 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
     return True, "OK"
 
 
-def get_egress_ip(url: str, timeout_sec: float = 10.0) -> tuple[bool, str]:
-    """Возвращает (успех, текущий внешний IP или сообщение об ошибке)."""
+def route_output_dev(dest: str = "1.1.1.1") -> str | None:
+    """Linux: имя iface для трафика до dest (`ip route get`). Иначе None."""
+    dest = (dest or "").strip() or "1.1.1.1"
+    try:
+        r = subprocess.run(
+            ["ip", "-4", "route", "get", dest],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if r.returncode != 0:
+            return None
+        parts = (r.stdout or "").split()
+        if "dev" in parts:
+            i = parts.index("dev")
+            if i + 1 < len(parts):
+                return parts[i + 1]
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+    return None
+
+
+def get_egress_ip(
+    url: str,
+    timeout_sec: float = 10.0,
+    *,
+    via_iface: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Возвращает (успех, текущий внешний IP или сообщение об ошибке).
+
+    via_iface: если задан (обычно tun anet-client) — не считать успехом «голый» WAN:
+    пока маршрут не через этот iface, возвращаем ok=False (иначе failover видит
+    домашний IP и крутит серверы по кругу).
+    """
+    iface = (via_iface or "").strip()
+    if iface and Path("/sys/class/net").is_dir():
+        if not Path(f"/sys/class/net/{iface}").exists():
+            return False, f"нет iface {iface}"
+        dev = route_output_dev("1.1.1.1")
+        if dev != iface:
+            return False, f"маршрут не через {iface} (dev={dev or '?'})"
     try:
         import httpx
 
@@ -858,8 +898,61 @@ def _read_pid(pid_file: Path) -> int | None:
         return None
 
 
+def _pid_is_zombie(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("State:"):
+                # State: Z (zombie)
+                parts = line.split()
+                return len(parts) >= 2 and parts[1].startswith("Z")
+    except OSError:
+        return False
+    return False
+
+
+def _reap_pid(pid: int) -> None:
+    """Снять zombie, если мы родитель (Popen без wait)."""
+    if pid <= 0:
+        return
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    except OSError:
+        pass
+
+
+def _install_sigchld_reaper() -> None:
+    """Авто-reap детей process-runtime (иначе zombie после kill/exit)."""
+    if getattr(_install_sigchld_reaper, "_done", False):
+        return
+
+    def _handler(signum, frame):  # noqa: ARG001
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            except OSError:
+                break
+            if pid <= 0:
+                break
+
+    try:
+        signal.signal(signal.SIGCHLD, _handler)
+        _install_sigchld_reaper._done = True  # type: ignore[attr-defined]
+    except (ValueError, OSError):
+        # не в main thread / платформа без SIGCHLD
+        pass
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
+        return False
+    if _pid_is_zombie(pid):
+        _reap_pid(pid)
         return False
     try:
         os.kill(pid, 0)
@@ -895,6 +988,24 @@ def _pid_looks_like_client(pid: int, binary: Path) -> bool:
         return False
 
 
+def _matching_client_pids(binary: Path) -> list[int]:
+    """Живые (не zombie) PID, похожие на anet-client — для зачистки orphan'ов."""
+    out: list[int] = []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return out
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if _pid_is_zombie(pid):
+            _reap_pid(pid)
+            continue
+        if _pid_looks_like_client(pid, binary):
+            out.append(pid)
+    return out
+
+
 def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
     """
     Локально без systemd: управление anet-client по PID-файлу (режим Docker / client_runtime=process).
@@ -903,25 +1014,18 @@ def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> 
     action = (action or "").strip().lower()
     if action not in ("start", "stop", "restart"):
         return False, "action: start, stop или restart"
+    _install_sigchld_reaper()
     binary = _client_binary_path(cfg)
     pid_file = _client_pid_path(cfg)
     client_toml = Path(cfg.get("client_toml_path") or "/opt/anet-client/client.toml").expanduser()
     workdir = client_toml.parent if client_toml.parent.is_dir() else binary.parent
 
-    def _stop() -> tuple[bool, str]:
-        pid = _read_pid(pid_file)
-        if pid is None or not _pid_alive(pid):
-            try:
-                pid_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+    def _stop_pid(pid: int) -> tuple[bool, str]:
+        if not _pid_alive(pid):
+            _reap_pid(pid)
             return True, "already stopped"
         if not _pid_looks_like_client(pid, binary):
-            try:
-                pid_file.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return False, f"pidfile {pid_file}: PID {pid} не похож на {binary.name} — сигнал не отправлен"
+            return False, f"PID {pid} не похож на {binary.name} — сигнал не отправлен"
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError as e:
@@ -929,28 +1033,62 @@ def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> 
         deadline = time.time() + min(float(timeout_sec), 60.0)
         while time.time() < deadline:
             if not _pid_alive(pid):
-                try:
-                    pid_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _reap_pid(pid)
                 return True, "ok"
             time.sleep(0.2)
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+        deadline_kill = time.time() + 5.0
+        while time.time() < deadline_kill:
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.1)
+        _reap_pid(pid)
+        return True, "killed"
+
+    def _stop() -> tuple[bool, str]:
+        pid = _read_pid(pid_file)
+        msgs: list[str] = []
+        if pid is not None:
+            ok, msg = _stop_pid(pid)
+            msgs.append(msg)
+            if not ok:
+                return False, msg
+        # orphan'ы без pidfile / после сбоя (типичный источник zombie + второй процесс)
+        for opid in _matching_client_pids(binary):
+            if pid is not None and opid == pid:
+                continue
+            ok, msg = _stop_pid(opid)
+            msgs.append(f"orphan {opid}: {msg}")
+            if not ok:
+                return False, f"orphan {opid}: {msg}"
         try:
             pid_file.unlink(missing_ok=True)
         except OSError:
             pass
-        return True, "killed"
+        return True, "; ".join(msgs) if msgs else "already stopped"
 
     def _start() -> tuple[bool, str]:
         if not binary.is_file():
             return False, f"нет бинарника {binary}"
         pid = _read_pid(pid_file)
-        if pid is not None and _pid_alive(pid):
+        if pid is not None and _pid_alive(pid) and _pid_looks_like_client(pid, binary):
             return True, "already running"
+        # pidfile устарел / zombie — убрать и не оставлять orphan
+        if pid is not None:
+            _reap_pid(pid)
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        leftovers = _matching_client_pids(binary)
+        if leftovers:
+            for opid in leftovers:
+                ok, msg = _stop_pid(opid)
+                if not ok:
+                    return False, f"не удалось убрать orphan {opid}: {msg}"
         try:
             pid_file.parent.mkdir(parents=True, exist_ok=True)
             log_path = workdir / "anet-client.process.log"
@@ -965,6 +1103,7 @@ def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> 
             pid_file.write_text(str(proc.pid) + "\n", encoding="utf-8")
             time.sleep(0.3)
             if proc.poll() is not None:
+                _reap_pid(proc.pid)
                 return False, f"процесс сразу вышел (code={proc.returncode}), см. {log_path}"
             return True, "ok"
         except Exception as e:

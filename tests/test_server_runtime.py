@@ -23,6 +23,10 @@ def test_compose_helpers(base_cfg, tmp_path):
     assert d.endswith("compose")
     yml = builtin_compose_yml(base_cfg)
     assert "network_mode: host" in yml
+    assert "working_dir: /etc/anet-server" in yml
+    assert "NET_ADMIN" in yml
+    assert "/dev/net/tun" in yml
+    assert "--config" not in yml
     assert "anet-server" in yml
     cmd = docker_compose_cmd(
         {
