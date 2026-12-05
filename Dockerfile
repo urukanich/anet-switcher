@@ -10,7 +10,7 @@ ARG ANET_ARCH=amd64
 ARG ANET_GITHUB_REPO=ZeroTworu/anet
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl unzip iproute2 iptables wireguard-tools \
+      ca-certificates curl unzip iproute2 iptables wireguard-tools procps \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/anet-switcher

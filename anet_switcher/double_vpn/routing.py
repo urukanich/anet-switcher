@@ -35,8 +35,44 @@ def _run(cmd: list[str], check: bool = False) -> tuple[int, str, str]:
 
 
 def enable_ip_forward() -> dict[str, Any]:
+    """
+    Включить IPv4 forwarding.
+    В slim-контейнерах часто нет `sysctl` — пишем в /proc/sys напрямую.
+    """
+    path = "/proc/sys/net/ipv4/ip_forward"
+    try:
+        cur = open(path, encoding="utf-8").read().strip()
+        if cur == "1":
+            return {"ok": True, "stdout": "already 1", "stderr": "", "rc": 0, "via": "proc"}
+    except OSError as e:
+        cur_err = str(e)
+    else:
+        cur_err = ""
+
     code, out, err = _run(["sysctl", "-w", "net.ipv4.ip_forward=1"])
-    return {"ok": code == 0, "stdout": out, "stderr": err, "rc": code}
+    if code == 0:
+        return {"ok": True, "stdout": out, "stderr": err, "rc": code, "via": "sysctl"}
+
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("1\n")
+        got = open(path, encoding="utf-8").read().strip()
+        ok = got == "1"
+        return {
+            "ok": ok,
+            "stdout": f"wrote {path} -> {got}",
+            "stderr": err or cur_err,
+            "rc": 0 if ok else 1,
+            "via": "proc",
+        }
+    except OSError as e:
+        return {
+            "ok": False,
+            "stdout": out,
+            "stderr": f"{err or cur_err}; proc write: {e}".strip("; "),
+            "rc": code if code else 1,
+            "via": "failed",
+        }
 
 
 def _subnet_cidr(server_address: str) -> str:
