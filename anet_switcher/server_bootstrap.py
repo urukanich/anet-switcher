@@ -152,7 +152,7 @@ def remote_probe_installed(
     bin_name: str,
     service_name: str,
     timeout: float,
-) -> dict[str, bool]:
+) -> dict[str, Any]:
     """По SSH: есть ли бинарник и unit-файл."""
     bin_path = f"{install_dir.rstrip('/')}/{bin_name}"
     unit = _systemd_unit_path(service_name)
@@ -341,11 +341,11 @@ def bootstrap_one_host(
         }
 
     if if_present == "reinstall" and has_any:
-        code, _, e = remote_server_action(
+        code, _, stop_err = remote_server_action(
             cfg, host, "stop", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
         )
         if code != 0:
-            log.warning("bootstrap reinstall: stop на %s: %s", host, e)
+            log.warning("bootstrap reinstall: stop на %s: %s", host, stop_err)
 
     try:
         code, _, e2 = run_remote_command(host, ssh_port, user, key_path, f"mkdir -p {shlex.quote(install_dir)}", tmo)
@@ -358,9 +358,9 @@ def bootstrap_one_host(
             f"mv -f {shlex.quote(remote_new)} {shlex.quote(f'{install_dir}/{bin_name}')} "
             f"&& chmod 755 {shlex.quote(f'{install_dir}/{bin_name}')}"
         )
-        code, out, err = run_remote_command(host, ssh_port, user, key_path, mv_cmd, tmo)
+        code, remote_out, err = run_remote_command(host, ssh_port, user, key_path, mv_cmd, tmo)
         if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or f"mv binary exit {code}").strip()}
+            return {"host": host, "ok": False, "error": (err or remote_out or f"mv binary exit {code}").strip()}
 
         with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
             tf.write(tag_name.strip() + "\n")
@@ -523,7 +523,7 @@ def bootstrap_one_host(
             unit_path_out = unit_path
             runtime_out = "systemd"
 
-        out: dict[str, Any] = {
+        result: dict[str, Any] = {
             "host": host,
             "ok": True,
             "tag": tag_name,
@@ -546,12 +546,12 @@ def bootstrap_one_host(
                 if not _valid_sqlite_template_name(cname_db):
                     return {"host": host, "ok": False, "error": f"недопустимое имя шаблона клиента: {cname_db!r}"}
                 db.upsert_client_template(cfg, cname_db, client_body)
-                out["client_template_name"] = cname_db
+                result["client_template_name"] = cname_db
             ct_path = Path(cfg.get("client_toml_path") or "./client.toml").expanduser()
             ct_path.parent.mkdir(parents=True, exist_ok=True)
             ct_path.write_text(client_body, encoding="utf-8")
-            out["client_toml_written"] = str(ct_path)
-        return out
+            result["client_toml_written"] = str(ct_path)
+        return result
     except Exception as e:
         log.exception("bootstrap %s: %s", host, e)
         return {"host": host, "ok": False, "error": str(e)}

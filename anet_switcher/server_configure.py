@@ -27,7 +27,7 @@ def _validate_rendered_server_toml(text: str) -> None:
     try:
         import tomllib
     except ImportError:
-        import tomli as tomllib  # type: ignore[no-redef]
+        import tomli as tomllib
     try:
         tomllib.loads(text)
     except Exception as e:

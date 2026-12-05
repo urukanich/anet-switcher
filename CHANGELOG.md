@@ -26,6 +26,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Поиск `switcher.toml` снова учитывает корень репозитория после переезда в `anet_switcher/`
+- UI (`web/dist`) включается в wheel; entrypoint `__main__` использует объект `app`
+- Pre-commit Ruff pin совпадает с `uv.lock`; mypy без ignore на bootstrap/configure/apply
+- Адаптер `progress_sink` для фонового `/updates/apply` (раньше kwargs вызывались как positional dict)
+
 ### Planned
 
 - См. **[ROADMAP.md](ROADMAP.md)**

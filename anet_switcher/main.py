@@ -1665,8 +1665,11 @@ def switch_next():
     return {"ok": True, "switched_to": next_addr}
 
 
-# UI лежит в корне репозитория (web/dist), не внутри пакета
-_WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+# UI: packaged (anet_switcher/web/dist) или source tree (repo/web/dist)
+_pkg_dir = Path(__file__).resolve().parent
+_WEB_DIST = _pkg_dir / "web" / "dist"
+if not _WEB_DIST.is_dir():
+    _WEB_DIST = _pkg_dir.parent / "web" / "dist"
 if _WEB_DIST.is_dir():
     _ui_assets = _WEB_DIST / "assets"
     if _ui_assets.is_dir():
@@ -1690,8 +1693,8 @@ if __name__ == "__main__":
 
     cfg = load_config()
     uvicorn.run(
-        "main:app",
+        app,
         host=cfg["api_host"],
-        port=cfg["api_port"],
+        port=int(cfg["api_port"]),
         log_level="info",
     )

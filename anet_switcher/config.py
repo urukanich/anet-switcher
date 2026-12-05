@@ -7,17 +7,23 @@ from pathlib import Path
 
 
 def _default_config_path() -> Path:
-    """Путь к switcher.toml: env ANET_SWITCHER_CONFIG, иначе текущая папка, иначе папка скрипта, иначе /opt."""
+    """Путь к switcher.toml: env, cwd, корень репо (рядом с main.py), пакет, /opt."""
     if os.environ.get("ANET_SWITCHER_CONFIG"):
         return Path(os.environ["ANET_SWITCHER_CONFIG"])
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent
     for candidate in [
         Path.cwd() / "switcher.toml",
-        Path(__file__).resolve().parent / "switcher.toml",
+        repo_root / "switcher.toml",
+        pkg_dir / "switcher.toml",
         Path("/opt/anet-client/switcher.toml"),
     ]:
         if candidate.exists():
             return candidate
-    return Path(__file__).resolve().parent / "switcher.toml"  # пусть будет папка скрипта по умолчанию
+    # дефолт для сообщения об ошибке / первого запуска: корень репо (checkout), иначе пакет
+    if (repo_root / "main.py").exists():
+        return repo_root / "switcher.toml"
+    return pkg_dir / "switcher.toml"
 
 
 def get_switcher_config_path() -> Path:

@@ -83,6 +83,11 @@ def _apply_status_update(**kwargs: object) -> None:
         _apply_status.update(kwargs)
 
 
+def _apply_progress_sink(payload: dict) -> None:
+    """Адаптер progress_sink(dict) → kwargs для _apply_status_update."""
+    _apply_status_update(**payload)
+
+
 def try_begin_background_apply(
     cfg: dict,
     target: str,
@@ -134,7 +139,7 @@ def start_apply_in_thread(
     def worker() -> None:
         try:
             try:
-                result = run_apply(cfg, target, version, server_hosts, progress_sink=_apply_status_update)
+                result = run_apply(cfg, target, version, server_hosts, progress_sink=_apply_progress_sink)
                 ok = bool(result.get("ok"))
                 _apply_status_update(
                     running=False,
@@ -590,7 +595,8 @@ def run_apply(
             if not url:
                 out["ok"] = False
                 err_s = f"нет asset {srv_name!r} в релизе"
-                out["error"] = (out.get("error") + "; " if out.get("error") else "") + err_s
+                prev = out.get("error") or ""
+                out["error"] = (prev + "; " if prev else "") + err_s
                 for h in hosts:
                     out["servers"].append({"host": h, "ok": False, "error": err_s})
             else:
@@ -623,7 +629,8 @@ def run_apply(
                     log.exception("apply servers: %s", e)
                     out["ok"] = False
                     msg = str(e)
-                    out["error"] = (out.get("error") + "; " if out.get("error") else "") + msg
+                    prev = out.get("error") or ""
+                    out["error"] = (prev + "; " if prev else "") + msg
                     for h in hosts:
                         if not any(s.get("host") == h for s in out["servers"]):
                             out["servers"].append({"host": h, "ok": False, "error": msg})

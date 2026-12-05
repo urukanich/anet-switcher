@@ -22,6 +22,12 @@ dependencies = [
   "packaging>=23.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/urukanich/anet-switcher"
+Repository = "https://github.com/urukanich/anet-switcher"
+Issues = "https://github.com/urukanich/anet-switcher/issues"
+Changelog = "https://github.com/urukanich/anet-switcher/blob/main/CHANGELOG.md"
+
 [project.scripts]
 anet-switcher = "anet_switcher.__main__:main"
 
@@ -38,6 +44,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["anet_switcher"]
 
+# UI в wheel: source tree web/dist → anet_switcher/web/dist
+[tool.hatch.build.targets.wheel.force-include]
+"web/dist" = "anet_switcher/web/dist"
+
 [tool.uv]
 package = true
 
@@ -50,6 +60,7 @@ filterwarnings = [
 addopts = [
   "--cov=anet_switcher",
   "--cov-report=term-missing:skip-covered",
+  # Floor: suite covers critical paths (~20%); raise as tests grow
   "--cov-fail-under=20",
 ]
 
@@ -72,15 +83,12 @@ warn_return_any = false
 warn_unused_ignores = true
 no_implicit_optional = true
 pretty = true
-# Постепенная типизация: пока не блокируем CI на всём дереве
 exclude = ["(?x)(tests/|web/)"]
 
+# Крупные legacy-модули: постепенно снимать ignore_errors
 [[tool.mypy.overrides]]
 module = [
   "anet_switcher.main",
-  "anet_switcher.server_bootstrap",
-  "anet_switcher.server_configure",
-  "anet_switcher.updates_apply",
   "anet_switcher.checker",
 ]
 ignore_errors = true

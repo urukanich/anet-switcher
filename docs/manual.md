@@ -271,14 +271,16 @@ sudo systemctl start anet-switcher
 
 ```bash
 uv sync --group dev
+pre-commit install   # опционально
 uv run ruff check .
 uv run ruff format .
+uv run mypy
 uv run pytest
 ```
 
 Без uv: `pip install -r requirements.txt -r requirements-dev.txt && pytest` (пинны экспортируются из **`pyproject.toml`** / **`uv.lock`**).
 
-Покрывают события, `failover_policy`, `client_runtime` / `server_runtime`, dry-run migrate и API smoke. CI — **`.github/workflows/ci.yml`**.
+Покрывают события, `failover_policy`, `client_runtime` / `server_runtime`, dry-run migrate и API smoke. CI — **`.github/workflows/ci.yml`** (ruff + mypy + pytest). См. также **[CONTRIBUTING.md](../CONTRIBUTING.md)**.
 
 ## Docker
 
