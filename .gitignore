@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 venv/
 *.pyc
+.pytest_cache/
 client.toml
 
 # Локальные секреты и артефакты

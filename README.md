@@ -12,6 +12,7 @@
 | **[docs/bootstrap.md](docs/bootstrap.md)** | Первичная установка **anet-server**, два пайплайна (с нуля / существующие ноды), плейсхолдеры, флаги **`anet_server_*`** |
 | **[ROADMAP.md](ROADMAP.md)** | Планы развития |
 | **`switcher.example.toml`** | Пример всех ключей TOML |
+| **`requirements-dev.txt`** | pytest: `pip install -r requirements-dev.txt && pytest` |
 
 ## Требования
 

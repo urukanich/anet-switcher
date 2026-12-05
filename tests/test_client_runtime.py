@@ -1,0 +1,90 @@
+# -*- coding: utf-8 -*-
+from pathlib import Path
+
+from checker import (
+    client_service_action,
+    normalize_client_runtime,
+    process_client_action,
+    restart_anet_client,
+)
+
+
+def test_normalize_client_runtime():
+    assert normalize_client_runtime(None) == "systemd"
+    assert normalize_client_runtime("PROCESS") == "process"
+    assert normalize_client_runtime("weird") == "systemd"
+
+
+def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
+    """Без реального sleep: мок Popen/kill, проверяем ветку process."""
+    bin_path = tmp_path / "anet-client"
+    bin_path.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    bin_path.chmod(0o755)
+    base_cfg["client_runtime"] = "process"
+    base_cfg["anet_client_install_dir"] = str(tmp_path)
+    base_cfg["anet_client_binary_name"] = "anet-client"
+    pid_file = tmp_path / "c.pid"
+    base_cfg["anet_client_pid_file"] = str(pid_file)
+    base_cfg["client_toml_path"] = str(tmp_path / "client.toml")
+    (tmp_path / "client.toml").write_text("[main]\naddress = \"1.1.1.1:1\"\n", encoding="utf-8")
+
+    class FakeProc:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr("checker.subprocess.Popen", lambda *a, **k: FakeProc())
+    alive = {"4242": True}
+
+    def fake_kill(pid, sig=0):
+        import signal as sigmod
+
+        if not alive.get(str(pid)):
+            raise OSError("no process")
+        if sig in (sigmod.SIGTERM, sigmod.SIGKILL):
+            alive[str(pid)] = False
+
+    monkeypatch.setattr("checker.os.kill", fake_kill)
+
+    ok, msg = process_client_action(base_cfg, "start")
+    assert ok, msg
+    assert pid_file.read_text().strip() == "4242"
+
+    # restart: stop clears pid, start writes again
+    alive["4242"] = True
+    ok, msg = process_client_action(base_cfg, "restart")
+    assert ok, msg
+
+    alive["4242"] = True
+    pid_file.write_text("4242\n", encoding="utf-8")
+    ok, msg = process_client_action(base_cfg, "stop")
+    assert ok, msg
+    assert not pid_file.exists()
+
+
+def test_client_service_action_routes_to_systemd(monkeypatch, base_cfg):
+    called = {}
+
+    def fake_systemctl(svc, action, timeout_sec=60.0):
+        called["svc"] = svc
+        called["action"] = action
+        return True, "ok"
+
+    monkeypatch.setattr("checker.systemctl_action", fake_systemctl)
+    base_cfg["client_runtime"] = "systemd"
+    base_cfg["anet_service_name"] = "anet-client"
+    ok, msg = client_service_action(base_cfg, "restart", timeout_sec=5)
+    assert ok and called["action"] == "restart" and called["svc"] == "anet-client"
+
+
+def test_restart_anet_client_accepts_cfg(monkeypatch, base_cfg):
+    called = []
+
+    def fake_csa(cfg, action, timeout_sec=60.0):
+        called.append((action, timeout_sec))
+        return True, "ok"
+
+    monkeypatch.setattr("checker.client_service_action", fake_csa)
+    ok, _ = restart_anet_client(base_cfg)
+    assert ok and called[0][0] == "restart"

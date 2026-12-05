@@ -265,6 +265,16 @@ sudo systemctl start anet-switcher
 
 Свитчер должен запускаться **после** `anet-client` (в unit указано `After=anet-client.service`). Для перезапуска anet-client сервис должен иметь права на `systemctl restart anet-client` (в примере unit — запуск от root).
 
+## Тесты
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+```
+
+Покрывают события, `failover_policy`, `client_runtime` / `server_runtime`, dry-run migrate и API smoke (`/health`, `/status`, `/events`, `/switch` при `client_native`).
+
 ## Docker
 
 Локально (свитчер + клиент в одном контейнере):
