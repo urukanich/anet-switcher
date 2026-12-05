@@ -87,6 +87,10 @@ log = logging.getLogger("anet-switcher")
 
 # Минимум секунд между перезапусками anet-client при одном сервере (без смены address).
 SINGLE_SERVER_RESTART_COOLDOWN_SEC = 90.0
+# После switch/restart туннель ещё может отдавать IP предыдущего сервера — не крутить round-robin сразу.
+EGRESS_SWITCH_GRACE_SEC = 120.0
+# Сколько подряд проверок с egress≠server (при anet_ok) нужно, чтобы снова переключить.
+EGRESS_MISMATCH_STREAK_NEED = 2
 
 
 def _hydrate_state_from_disk(cfg: dict) -> None:
@@ -248,8 +252,26 @@ _state = {
     "switches_count": 0,
     "last_single_server_restart_at": None,
     "switch_history": [],
+    "monitor_started_at": None,
+    "egress_mismatch_streak": 0,
 }
 _state_lock = threading.Lock()
+
+
+def _egress_switch_grace_remaining() -> float:
+    """Секунд до конца grace (0 = можно переключать по egress mismatch)."""
+    now = time.time()
+    with _state_lock:
+        anchors = [
+            _state.get("last_switch_at"),
+            _state.get("last_single_server_restart_at"),
+            _state.get("monitor_started_at"),
+        ]
+    latest = max((float(a) for a in anchors if a is not None), default=None)
+    if latest is None:
+        return 0.0
+    left = EGRESS_SWITCH_GRACE_SEC - (now - latest)
+    return left if left > 0 else 0.0
 
 
 class ExecBody(BaseModel):
@@ -543,6 +565,9 @@ def _next_server_round_robin(servers: list[str], current: str | None) -> str | N
 
 
 def _run_check_loop():
+    with _state_lock:
+        if _state.get("monitor_started_at") is None:
+            _state["monitor_started_at"] = time.time()
     while True:
         cfg = load_config()
         servers = list(cfg.get("servers") or [])
@@ -613,6 +638,11 @@ def _run_check_loop():
             )
 
             with _state_lock:
+                if egress_ok and not egress_matches:
+                    _state["egress_mismatch_streak"] = int(_state.get("egress_mismatch_streak") or 0) + 1
+                else:
+                    _state["egress_mismatch_streak"] = 0
+                streak = int(_state.get("egress_mismatch_streak") or 0)
                 _state["current_server"] = current_address
                 _state["egress_ip"] = egress_ip if egress_ok else None
                 _state["server_ip"] = server_ip
@@ -627,6 +657,29 @@ def _run_check_loop():
                     policy,
                     egress_ip,
                 )
+
+            # Только egress≠server при живом ANet: ждём settle туннеля (иначе round-robin thrash).
+            if need_switch and anet_ok and egress_ok and not egress_matches:
+                grace_left = _egress_switch_grace_remaining()
+                if grace_left > 0:
+                    log.info(
+                        "egress %s != server %s — grace ещё %.0f с после switch/restart, не переключаем",
+                        egress_ip,
+                        server_ip,
+                        grace_left,
+                    )
+                    time.sleep(interval)
+                    continue
+                if streak < EGRESS_MISMATCH_STREAK_NEED:
+                    log.info(
+                        "egress %s != server %s — streak %s/%s, ждём подтверждения",
+                        egress_ip,
+                        server_ip,
+                        streak,
+                        EGRESS_MISMATCH_STREAK_NEED,
+                    )
+                    time.sleep(interval)
+                    continue
 
             if need_switch:
                 reason_parts = []
@@ -651,6 +704,7 @@ def _run_check_loop():
                     ok, msg = restart_anet_client(cfg)
                     with _state_lock:
                         _state["last_single_server_restart_at"] = time.time()
+                        _state["egress_mismatch_streak"] = 0
                         if ok:
                             _state["last_error"] = None
                         else:
@@ -693,6 +747,8 @@ def _run_check_loop():
                         with _state_lock:
                             _state["current_server"] = next_addr
                             _state["last_error"] = None
+                            _state["egress_mismatch_streak"] = 0
+                            _state["last_single_server_restart_at"] = time.time()
                         _record_switch(cfg, current_address, next_addr, reason=reason_str)
                         log.info("Переключено на %s, anet-client перезапущен", next_addr)
                     else:
@@ -1762,6 +1818,8 @@ def status(
     with _state_lock:
         s = _state.copy()
     s.pop("last_single_server_restart_at", None)
+    s.pop("monitor_started_at", None)
+    s.pop("egress_mismatch_streak", None)
     s["single_server"] = len(servers) == 1
     s["can_switch"] = len(servers) > 1 and changes_client_endpoint(policy)
     s["failover_policy"] = policy
