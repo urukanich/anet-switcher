@@ -66,4 +66,13 @@ def import_client_toml_from_path(
     body = path.read_text(encoding="utf-8", errors="replace")
     name = (template_name or "").strip() or "imported-client"
     meta = db.upsert_client_template(cfg, name, body)
-    return {"ok": True, "source_path": str(path), "template_name": name, **meta}
+    from checker import analyze_client_toml_text
+
+    fmt = analyze_client_toml_text(body)
+    return {
+        "ok": True,
+        "source_path": str(path),
+        "template_name": name,
+        "client_toml_format": fmt,
+        **meta,
+    }

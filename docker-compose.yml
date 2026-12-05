@@ -1,0 +1,31 @@
+# Локальный свитчер + anet-client в одном контейнере.
+# Скопируйте switcher.example.toml → ./data/switcher.toml и client.toml в ./data/
+# Затем: docker compose up -d --build
+
+services:
+  anet-switcher:
+    build:
+      context: .
+      args:
+        ANET_VERSION: latest
+        ANET_ARCH: amd64
+    image: anet-switcher:local
+    container_name: anet-switcher
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      ANET_CLIENT_RUNTIME: process
+      ANET_SWITCHER_CONFIG: /opt/anet-client/switcher.toml
+      ANET_CLIENT_TOML: /opt/anet-client/client.toml
+      ANET_SWITCHER_API_HOST: "0.0.0.0"
+      ANET_SWITCHER_API_PORT: "8765"
+      ANET_STATE_FILE: /var/lib/anet-switcher/state.json
+      ANET_SERVER_CONFIG_DB: /var/lib/anet-switcher/anet-server-config.sqlite
+    volumes:
+      - ./data:/opt/anet-client
+      - ./data/state:/var/lib/anet-switcher

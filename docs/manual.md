@@ -10,10 +10,25 @@
 
 ## Основания для переподключения
 
-1. **Недоступность VPN** — внешний IP (egress) не совпадает с IP текущего сервера; либо egress-проверка недоступна **и** handshake ANet не проходит. Один лишь таймаут handshake при живом egress **не** переключает сервер (на anet ≥0.7 зонд часто даёт ложный negative).
-2. **Трафик не через VPN** — текущий внешний IP машины не совпадает с IP выбранного ANet-сервера (значит трафик идёт мимо туннеля).
+Поведение зависит от **`failover_policy`** (дефолт **`egress_first`**):
 
-При выполнении любого из условий свитчер выставляет следующий сервер из списка в `client.toml` и перезапускает `anet-client` через `systemctl restart anet-client`. Поддерживаются и **legacy** `[main] address`, и актуальный формат **`[[servers]]` + `dsn`** (новый клиент ANet); API по-прежнему использует `host:port`. Если в `client.toml` ещё нет `[[servers]]`, свитчер **сам дописывает** блоки по списку `servers` из `switcher.toml` (схема обычно `quic://`) и перезапускает клиент.
+| Политика | Когда нужно действие | Что делается |
+|----------|----------------------|--------------|
+| **`egress_first`** (default) | egress ≠ IP сервера; или egress недоступен **и** handshake плохой | следующий endpoint в `client.toml` + **`systemctl restart`** (при одном сервере — только restart) |
+| **`switcher_full`** | `not anet_ok` **или** egress не совпадает | то же изменение `client.toml` + restart |
+| **`client_native`** | те же критерии, что у **`egress_first`** | **только** restart **без** смены endpoint (failover оставляет **anet-client** по своему **`[[servers]]`**); **POST /switch** → **400** |
+
+При **`egress_first`** / **`client_native`** один лишь неуспешный handshake при **совпавшем** egress сервер **не** меняет. Поле **`anet`** в **GET /servers/status** — диагностика.
+
+### ANet ≥0.7 и обратная совместимость
+
+| Слой | Поведение |
+|------|-----------|
+| **`client.toml`** | Актуальный формат: **`[[servers]]` + `dsn`** (`quic://host:port`, …). Legacy **`[main] address`** читается и при наличии обновляется вместе с `dsn`. |
+| **Автодописывание** | Если `[[servers]]` нет — блоки создаются из **`servers`** в `switcher.toml` (цикл проверки, **POST /switch**, **POST /servers/config/apply-client**). Схема по умолчанию **`client_toml_dsn_scheme`** (`quic`), либо из записи вида `quic://…` / `ssh://…` в `servers`. |
+| **API** | По-прежнему **`host:port`** (`current_server`, `servers[].server`, тела bootstrap `client_address`). В `switcher.toml` можно писать и `host:port`, и `quic://host:port` — в ответах API endpoint нормализуется к `host:port`. |
+| **Handshake-зонд** | UDP Phase I→II с **2-байтовым frag-заголовком** (как у anet ≥0.7). |
+| **Шаблоны SQLite** | Старый шаблон только с `address` **не отвергается**; при apply свитчер допишет `[[servers]]`, в ответе будет **`client_toml_format.warnings`**. |
 
 ## Требования
 
@@ -82,9 +97,14 @@ sudo nano /opt/anet-client/switcher.toml
 
 - **client_toml_path** — путь к `client.toml` (активный сервер: первый `[[servers]].dsn` и/или legacy `[main] address`).
 - **anet_service_name** — имя systemd-сервиса, по умолчанию `anet-client`.
-- **servers** — список `host:port` в порядке round-robin.
+- **servers** — список `host:port` (или `quic://host:port` / другой DSN) в порядке round-robin; в API всегда `host:port`.
+- **client_toml_dsn_scheme** — схема для авто-`[[servers]].dsn`, если в записи `servers` нет `://` (по умолчанию **`quic`**).
 - **check_interval_sec** — интервал проверки (секунды), не меньше 15.
 - **egress_check_url** — URL, возвращающий только внешний IP (например `https://api.ipify.org`).
+- **failover_policy** — `egress_first` | `switcher_full` | `client_native` (по умолчанию **`egress_first`**).
+- **event_webhook_urls** / **event_history_max** / **event_webhook_timeout_sec** — webhooks и кольцо для **GET /events** (опционально).
+- **client_runtime** — `systemd` | `process` (в Docker-образе — **`process`**).
+- **server_runtime** — `systemd` | `docker` для удалённых нод (bootstrap/apply/restart; per-host в SQLite **`host_runtime`**).
 
 **Bootstrap и централизованный configure через SQLite** — отдельный документ **[bootstrap.md](bootstrap.md)** (два пайплайна, плейсхолдеры, флаги **`anet_server_*`**).
 
@@ -105,6 +125,9 @@ sudo nano /opt/anet-client/switcher.toml
 - `ANET_CLIENT_STATS_IFACE` — имя сетевого интерфейса на сервере (Ubuntu: счётчики из `/proc/net/dev`).
 - `ANET_SPEED_MIN_INTERVAL` — минимальный интервал (сек) между замерами для **GET /metrics/speed** (по умолчанию 8).
 - `ANET_SPEED_SERVER_RTT` — `1`/`true`: к ответу **GET /metrics/speed** добавить TCP connect до каждого `servers`.
+- `ANET_FAILOVER_POLICY` — `egress_first` | `switcher_full` | `client_native` (то же, что **`failover_policy`** в TOML).
+- `ANET_EVENT_WEBHOOK_TIMEOUT` — таймаут HTTP POST webhook (сек, по умолчанию 5).
+- `ANET_EVENT_HISTORY_MAX` — размер кольца событий в памяти (по умолчанию 100; `0` — без истории).
 - `ANET_SPEED_TCP_TIMEOUT` — таймаут TCP connect (сек) для этого замера.
 - `ANET_REMOTE_MANAGEMENT` — `1`/`true` — включить удалённое управление серверами по SSH (см. ниже).
 - `ANET_SSH_USER` — пользователь SSH на серверах (по умолчанию `root`).
@@ -242,16 +265,29 @@ sudo systemctl start anet-switcher
 
 Свитчер должен запускаться **после** `anet-client` (в unit указано `After=anet-client.service`). Для перезапуска anet-client сервис должен иметь права на `systemctl restart anet-client` (в примере unit — запуск от root).
 
+## Docker
+
+Локально (свитчер + клиент в одном контейнере):
+
+1. Скопируйте конфиги в **`./data/`** (`switcher.toml`, `client.toml`, ключи).
+2. **`docker compose up -d --build`** — см. корневые **`Dockerfile`**, **`docker-compose.yml`**.
+3. В контейнере **`ANET_CLIENT_RUNTIME=process`** (restart без systemd). Нужны **`NET_ADMIN`**, **`/dev/net/tun`**, обычно **`network_mode: host`**.
+4. Кабинет: **`http://<host>:8765/ui/`**.
+
+Удалённые ноды: **`server_runtime=docker`** (или миграция **`POST /servers/migrate-to-docker`**). Compose-шаблон — **`deploy/anet-server/`**. Бинарь и **`server.toml`** на хосте ноды; контейнер монтирует их (обновление = SFTP бинарника + compose restart).
+
 ## API
 
-- **GET /** — кратко о сервисе.
+- **GET /** — кратко о сервисе; поля **`ui`**, **`docs`**, **`events`**.
 - **GET /health** — для проверки живости (healthcheck).
 - **GET /updates/check** — тег из файлов **anet_client_version_file** / **anet_server_version_file** (серверы по SSH) сравнивается с последним релизом на GitHub; нет файла или пустая строка → `update_required: true` для компонента. Поле **`update_required`** в корне: `true` / `false` / `null` (если проверка не настроена или есть ошибки/GitHub недоступен). Расширенная диагностика без раздувания ответа по умолчанию: **`GET /updates/check?include_diagnostics=true`** — объект **`diagnostics`** (кэш GitHub, URL `releases/latest`, возраст кэша, флаг «ответ из кэша», настроен ли токен API без его значения, разбор semver для тегов клиента, опционально **`mtime`/`size`** файла тега клиента; по серверам при SSH-проверке — **`remote_read_ms`**, **`tag_parse`**).
 - **POST /updates/apply** — скачать релиз с GitHub и обновить бинарники + файлы тегов (**`client.toml` / `server.toml` не меняются**). Тело JSON: **`target`**: `client` | `servers` | `both` (по умолчанию `both`); **`version`**: `latest` или тег (`v0.5.1` / `0.5.1`); **`hosts`**: `null` или список IP/имён хостов из **`servers`** — для `servers` и `both`; **`background`**: `true` — ответ **202**, работа в фоне (параллельно можно смотреть **GET /updates/apply/status**). **В процессе одного apply (синхронного или фонового) второй запрос — 409** («обновление уже выполняется»), в том числе смесь sync + background. По умолчанию **`background`: false** — синхронный ответ **200**/**500** с полным результатом. Без **`updates_apply_enabled`** — **403**. Для серверов нужны **`remote_management_enabled`** и SSH; иначе **403** / ошибка по контексту. После успешного apply кэш ответа GitHub для check сбрасывается.
 - **GET /updates/apply/status** — снимок прогресса фонового apply: **`running`**, **`phase`**, **`message`**, **`tag`**, **`servers_total`** / **`servers_done`**, **`current_host`**, **`sftp_transferred`** / **`sftp_total`**, **`started_at`** / **`finished_at`**, итог в **`result`** после завершения; **`slot_busy`** — занят ли глобальный слот apply (в т.ч. во время **синхронного** POST). См. раздел **«Один процесс uvicorn»** при запуске под systemd — тот же процесс обслуживает весь сервис.
 - **GET /client/stats** и **GET /stats** (одинаковый ответ) — статистика трафика клиента на Ubuntu, если задан **`client_stats_file`** и/или **`client_stats_network_iface`** (счётчики из **`/proc/net/dev`**). JSON: **`ok`**, **`collected_at`**, **`sources`** (`file`, `network_iface`), при ошибках частичного источника — массив **`errors`**. Без настроенных источников **`ok`: false** и подсказка в **`errors`**.
 - **GET /metrics/speed** — скорость по туннелю: производная **`rx_*`** / **`tx_*`** в байт/с и Мбит/с по тем же источникам, что и **GET /client/stats**; между запросами хранится предыдущий снимок (минимальный интервал — **`client_stats_speed_min_interval_sec`**). Поля **`ready`**, **`rx_mbps`**, **`tx_mbps`**, **`interval_sec`** и т.д. по каждому источнику. После переключения сервера или перезапуска клиента базовая линия сбрасывается. Опционально **`servers_tcp_ms`** — время установки TCP до каждого адреса из **`servers`** (**`speed_include_server_tcp_rtt`**).
-- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`, **`switch_history`** (заполняется, если **`state_switch_history_max`** больше нуля), а также из текущего конфига **`single_server`** и **`can_switch`**. Добавлено **`local_anet_client`**: наличие бинарника **`anet-client`**, **`client.toml`**, ключей и тега версии на машине свитчера; поле **`needs_local_client_setup`** подсказывает, что для полного сценария без ручной установки клиента стоит вызвать **POST /servers/bootstrap/stack**. При заданном пути персистентности (по умолчанию — JSON рядом с каталогом `switcher.toml`, см. **`state_persistence_path`**) счётчик и время последнего переключения восстанавливаются после рестарта процесса. Объект **`speed`** (тот же снимок, что **GET /metrics/speed**: `sources`, `rx_mbps` / `tx_mbps`, `servers_tcp_ms` при **`speed_include_server_tcp_rtt`**) добавляется только с **`GET /status?include_speed=true`** — по умолчанию ответ ближе к прежним версиям API (только состояние свитчера + **`local_anet_client`**).
+- **GET /status** — текущее состояние свитчера: `current_server`, `egress_ip`, `server_ip`, `anet_ok`, `egress_ok`, `last_check_at`, `last_switch_at`, `switches_count`, `last_error`, **`switch_history`** (заполняется, если **`state_switch_history_max`** больше нуля), **`failover_policy`**, а также из текущего конфига **`single_server`** и **`can_switch`** (`can_switch` = false при одном сервере или при **`client_native`**). Добавлено **`local_anet_client`**: наличие бинарника **`anet-client`**, **`client.toml`**, ключей и тега версии на машине свитчера; поле **`needs_local_client_setup`** подсказывает, что для полного сценария без ручной установки клиента стоит вызвать **POST /servers/bootstrap/stack**. При заданном пути персистентности (по умолчанию — JSON рядом с каталогом `switcher.toml`, см. **`state_persistence_path`**) счётчик и время последнего переключения восстанавливаются после рестарта процесса. Объект **`speed`** (тот же снимок, что **GET /metrics/speed**: `sources`, `rx_mbps` / `tx_mbps`, `servers_tcp_ms` при **`speed_include_server_tcp_rtt`**) добавляется только с **`GET /status?include_speed=true`** — по умолчанию ответ ближе к прежним версиям API (только состояние свитчера + **`local_anet_client`**).
+- **GET /events** — кольцо событий в памяти процесса: `{ "events": [ { "at", "kind", "ok", "detail" }, … ], "history_max": N }` (новые сверху). Виды: **`switch`**, **`single_server_restart`**, **`apply`**, **`bootstrap`**, **`bootstrap_stack`**, **`configure`**, **`apply_client`**, **`migrate_to_docker`**. Размер — **`event_history_max`** (`0` — пустой список). Параллельно те же события уходят JSON POST на **`event_webhook_urls`** (если заданы; без секретов в `detail`). Под обычным **`api_auth`**, если включён.
+- **GET /ui/** — веб-кабинет (статика из **`web/dist`**): dashboard, servers, updates, bootstrap, configure, migrate. Auth — те же Bearer/Basic.
 - **GET /servers/status** — статус всех серверов из конфига: для каждого — проверка ANet (handshake) и SSH (баннер), время в мс. Аналог скрипта check_servers.py. Диагностика: **`GET /servers/status?include_diagnostics=true`** — у каждой ноды объект **`diagnostics`** (`parsed_host`, **`anet_port`**, **`ssh_port`** из конфига для проверки баннера, **`resolved_ipv4`**, при успешном SSH — короткое **`ssh_banner_preview`**), в корне **`diagnostics.client_toml_path`** и флаги наличия ключей в **`client_toml_keys`** (без значений секретов). **`include_icmp=true`** — по каждой ноде поле **`icmp`**: один системный **`ping`** до хоста из адреса (без ANet); по умолчанию выключено (контейнеры, политика ICMP).
 - **GET /servers/observability** — единый снимок наблюдаемости: тот же список **`servers`**, что у **GET /servers/status**, плюс **`collected_at`** в корне и при **`include_speed=true`** (по умолчанию) объект **`speed`** как у **GET /metrics/speed**. Параметры: **`include_icmp`** (по умолчанию **true**), **`include_speed`**, **`include_diagnostics`**, **`include_bandwidth`** (по умолчанию **false**) — при включённом в конфиге **`observability_bandwidth_probe_enabled`** и **`remote_management_enabled`** к каждой ноде добавляется **`bandwidth_ssh`** (скачивание фиксированного объёма нулей по SSH, оценка Мбит/с). Не требует доработок upstream **anet-client**.
 - **GET /servers/config/status** — при **`anet_server_configure_enabled`**: путь к БД, число **`server_templates`**, **`client_templates`**, **`host_groups`**, привязок, ссылки **`anet_upstream_server_toml_ref`** / **`anet_upstream_client_toml_ref`** на схемы в [anet](https://github.com/ZeroTworu/anet).
@@ -262,10 +298,10 @@ sudo systemctl start anet-switcher
 - **GET /servers/config/host-groups/{name}** — участники группы (**`members`**: список хостов).
 - **PUT /servers/config/host-groups/{name}/members** — тело **`{ "hosts": ["ip", ...] }`**: полная замена состава; каждый хост должен входить в **`servers`** (**400** при лишних хостах, **404** если группы нет). Пустой **`hosts`** очищает группу.
 - **POST /servers/config/import/server** — тело **`{ "host", "template_name"?, "remote_path"? }`**: **`cat`** удалённого **`server.toml`** по SSH → шаблон сервера в SQLite (нужны **`remote_management_enabled`** и хост из **`servers`**).
-- **POST /servers/config/import/client** — тело **`{ "template_name"?, "path"? }`**: локальный **`client.toml`** → **`client_templates`** (путь по умолчанию — **`client_toml_path`**).
+- **POST /servers/config/import/client** — тело **`{ "template_name"?, "path"? }`**: локальный **`client.toml`** → **`client_templates`** (путь по умолчанию — **`client_toml_path`**). В ответе **`client_toml_format`**: флаги `has_servers_dsn` / `has_legacy_address` и мягкие **`warnings`** (шаблон без `[[servers]]` не отвергается).
 - **GET /servers/config/client-templates** — список шаблонов **`client.toml`**.
 - **GET /servers/config/client-templates/{name}**, **POST** (тело как у ручного шаблона), **DELETE** — CRUD для **`client_templates`**.
-- **POST /servers/config/apply-client** — тело **`{ "template_name", "dry_run"?: false, "restart"?: true }`**: шаблон из SQLite проверяется как **TOML**, затем запись в **`client_toml_path`**, при **`restart`: true** — **`systemctl restart`** **`anet_service_name`** (SSH не используется). Тот же глобальный слот (**409**). **`dry_run`: true** — только **`rendered_preview`**. Событие пишется в **`GET /servers/config/audit`**.
+- **POST /servers/config/apply-client** — тело **`{ "template_name", "dry_run"?: false, "restart"?: true }`**: шаблон из SQLite проверяется как **TOML**, затем запись в **`client_toml_path`**; если нет **`[[servers]]`**, свитчер **допишет** их из **`servers`** (**`servers_ensured`** в ответе). При **`restart`: true** — **`systemctl restart`** **`anet_service_name`**. Тот же глобальный слот (**409**). **`dry_run`: true** — **`rendered_preview`** + **`client_toml_format`**. Аудит — **`GET /servers/config/audit`**.
 - **GET /servers/config/templates** — список шаблонов (имя, id, размер тела, `updated_at`).
 - **GET /servers/config/templates/{name}** — полный текст шаблона по имени.
 - **POST /servers/config/templates** — тело **`{ "name", "body" }`**: создать или обновить шаблон.
@@ -276,11 +312,12 @@ sudo systemctl start anet-switcher
 - **POST /servers/configure** — сгенерировать **`server.toml`** из шаблона (из привязки или **`template_name`** на этот вызов), подстановка плейсхолдеров как у bootstrap (см. **`overrides`**: **`anet_listen`**, **`network_*`**, **`placeholders`**, …). Перед SFTP текст проверяется как **TOML**; на ноде перед заменой текущий файл копируется в **`{remote_server_toml}.anet-switcher-prev`** (если файл уже был). После **`restart`**: при ошибке **`systemctl restart`** выполняется попытка **отката** файла из **`.anet-switcher-prev`** и повторный **`restart`** (в ответе по хосту: **`rolled_back_file`**, **`restart_after_rollback_*`**). Тело: **`hosts`**: `null` — все привязанные; иначе список из **`servers`**; либо **`host_group`** (одна группа), либо **`host_groups_any`**: массив имён групп — **объединение** участников (один хост может входить в несколько групп); только с **`hosts`: null**; не сочетать **`host_group`** с **`host_groups_any`** и не сочетать с явным **`hosts`**. Без **`template_name`** — только хосты с привязкой в БД. С **`hosts`** и группой / группами одновременно — **400**. При неизвестном имени в **`host_groups_any`** — **400** и **`missing_groups`**. **`dry_run`**: только **`rendered_preview`**. Слот как у apply/bootstrap (**409**). Журнал: **GET /servers/config/audit**.
 - **POST /servers/bootstrap** — первичная установка **anet-server** по SSH: zip с GitHub, каталог, бинарник, **`anet.tag`**, **`server.toml`**, unit, **`daemon-reload`**, **`enable`**, **`start`**. Встроенный **`server.toml`**: TLS и ключи на **свитчере**, при заданном **`anet_server_config_db`** — запись шаблона и привязки в SQLite и заливка через **`run_configure`** (без **openssl** на ноде). Тело: **`host`** / **`hosts`**; **`version`**; **`anet_listen`**; **`if_present`**; **`dry_run`**; **`write_client_toml`**, **`client_address`**; **`bootstrap_server_template_name`**, **`bootstrap_client_template_name`** (только один хост). Ответ: **`server_template_name`**, **`config_db_persisted`**, **`client_fingerprint`**, **`server_public_signing_key`**, **`client_toml_written`**, **`client_template_name`**. Нужны **`anet_server_bootstrap_enabled`** и **`remote_management_enabled`**; слот как у **POST /updates/apply** (**409** при занятости). Подробности — **[bootstrap.md](bootstrap.md)**.
 - **POST /servers/bootstrap/stack** — цепочка для хоста, где ещё нет ключа свитчера в **`authorized_keys`** и/или на машине свитчера не установлен **anet-client**: по желанию скачать клиент с GitHub (**`install_local_client`**, **`force_local_client_reinstall`**), по паролю добавить **`ssh_key_path.pub`** на ноду (**`install_pubkey_with_password`**, **`ssh_password`** — аналог **`ssh-copy-id`**), дописать строку в **`servers`** в **`switcher.toml`** (**`append_servers_entry`**, **`servers_entry`** или **`ssh_host`** + порт из **`anet_listen`**), затем тот же bootstrap, что **POST /servers/bootstrap** (результат в **`bootstrap`**, шаги в **`steps`**). Нужны **`anet_bootstrap_credentials_enabled`**, **`anet_server_bootstrap_enabled`**, **`remote_management_enabled`**; тот же слот (**409**). **`dry_run: true`** — без записей: план и объект **`local_anet_client`**. Ошибка allowlist — **`400`**, поле **`bootstrap.error_code`** = **`host_not_allowlisted`**. Подробнее — **[bootstrap.md](bootstrap.md)**.
-- **POST /servers/restart** — по SSH: `systemctl restart` сервиса **anet_server_service_name** на всех хостах из `servers` или на списке из тела `{"hosts": ["ip1", ...]}` (только хосты из конфига).
+- **POST /servers/migrate-to-docker** — тело **`{ "hosts": null | [...], "dry_run"?: false }`**: миграция ноды с systemd на Docker Compose (бэкап, stop unit, compose up, disable unit, **`host_runtime=docker`**); при сбое — откат. Слот как у apply (**409**). Событие **`migrate_to_docker`**.
+- **POST /servers/restart** — по SSH: restart anet-server (systemd или `docker compose` по **`runtime`** хоста) на всех или выбранных хостах из `servers`.
 - **POST /servers/exec** — одна команда на нескольких хостах: тело `{"command": "..." | ["argv", ...], "hosts": null | ["ip", ...]}`. Логируется. Учитывается **ssh_exec_allowed_prefixes**, если задан.
 - **POST /servers/{host}/stop** | **/start** | **/restart** — `systemctl stop|start|restart` на указанном хосте (хост должен входить в `servers` как `host:port`).
 - **POST /servers/{host}/exec** — выполнить команду на одном сервере: тело `{"command": "строка" | ["argv0", ...]}`, stdout/stderr и `exit_code` в ответе.
-- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client. При одном сервере в `servers` — **400** (переключать некуда).
+- **POST /switch** — принудительно переключить на следующий сервер по round-robin и перезапустить anet-client. При одном сервере в `servers` — **400** (переключать некуда). При **`failover_policy=client_native`** — **400** (принудительная смена endpoint отключена).
 - **GET /docs** — Swagger UI.
 
 Удалённое управление требует **remote_management_enabled = true** в конфиге (или `ANET_REMOTE_MANAGEMENT=1`), SSH-доступ с машины свитчера до хостов из `servers`, ключ или agent. Для неизвестных хостов используется политика Paramiko **AutoAddPolicy** (ключи лучше заранее добавить в `known_hosts`). **Bootstrap** может нацеливаться на хосты вне **`servers`** — ограничивайте **`anet_server_bootstrap_host_allowlist`** и **HTTP-авторизацию API**.
@@ -297,14 +334,15 @@ sudo systemctl start anet-switcher
   1. Читается текущий endpoint из `client.toml` (первый `[[servers]].dsn` → `host:port`, иначе `[main] address`).
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если **egress IP ≠ IP текущего сервера** (или egress недоступен и handshake тоже плохой) — при **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер (`[[servers]]` reorder/dsn и/или legacy `address`), выполняется `systemctl restart anet-client`. Диагностика **`anet`** в **GET /servers/status** — UDP Phase I→II с frag-заголовком ANet ≥0.7; при живом egress один failed handshake сам по себе сервер не меняет.
-- Если в списке **только один** сервер, endpoint в `client.toml` **не меняется**; выполняется **`systemctl restart`** юнита клиента (попытка восстановить соединение), не чаще чем раз в ~90 с между такими перезапусками.
+- Если сработали основания по **`failover_policy`** (см. выше): при **`egress_first`** / **`switcher_full`** и **нескольких** адресах в `servers` берётся следующий (round-robin), в `client.toml` обновляется активный сервер, выполняется `systemctl restart anet-client`. При **`client_native`** (или одном сервере) — только restart без смены endpoint.
+- Перезапуск без смены endpoint — не чаще чем раз в ~90 с.
 
-Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers`.
+Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers` (кроме режима **`client_native`**, где failover ведёт сам клиент).
 
 ## Особенности реализации
 
-- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены endpoint в `client.toml` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** отражают это по текущему конфигу.
+- **Один сервер в `servers`**: round-robin невозможен; при срабатывании условий переподключения — только перезапуск `anet-client` без смены endpoint в `client.toml` (см. интервал выше). В **GET /status** поля **`single_server`** / **`can_switch`** / **`failover_policy`** отражают это по текущему конфигу.
+- **События**: модуль **`events`** — кольцо в памяти + опциональные webhooks; см. **GET /events**.
 - **Скорость туннеля**: см. **GET /metrics/speed**; нужны те же **`client_stats_*`**, что для **GET /client/stats**. После **POST /switch**, автоматического round-robin и перезапуска при одном сервере накопленная база для скорости обнуляется.
 - **Персистентность**: при заданном **`state_persistence_path`** (если в TOML не указан — по умолчанию файл **`anet-switcher-state.json`** в том же каталоге, что и `switcher.toml`) в JSON сохраняются **`switches_count`** и **`last_switch_at`** после каждого успешного переключения round-robin; опционально — кольцо **`switch_history`** (**`state_switch_history_max`**). Пустой **`state_persistence_path`** отключает запись.
 

@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+data
+*.sqlite
+web/node_modules
+.cursor
+agent-transcripts
+*.md
+!README.md

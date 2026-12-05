@@ -1,9 +1,8 @@
 # ANet Switcher — конфиг (скопируйте в switcher.toml и отредактируйте)
 # Целевая среда: Ubuntu Server, systemd; типичный запуск свитчера и клиента от root (см. docs/manual.md и anet-switcher.service).
 #
-# Сервис переключает anet-client на следующий сервер (round-robin) при:
-# - недоступности ANet (handshake не проходит);
-# - несовпадении внешнего IP машины с IP текущего сервера (трафик не через VPN).
+# Сервис переключает anet-client (round-robin) по failover_policy (см. ниже).
+# Дефолт egress_first: egress ≠ IP сервера; или egress недоступен и handshake плохой.
 
 # Путь к client.toml (активный сервер: [[servers]].dsn и/или legacy [main] address)
 client_toml_path = "/opt/anet-client/client.toml"
@@ -11,13 +10,16 @@ client_toml_path = "/opt/anet-client/client.toml"
 # Имя systemd-юнита anet-client на ЭТОМ хосте (round-robin и POST /updates/apply: stop → замена бинарника → start)
 anet_service_name = "anet-client"
 
-# Список серверов для round-robin (host:port). Порядок задаёт очерёдность переключения.
-# Пример адресов (TEST-NET-2, RFC 5737) — замените на свои host:port
+# Список серверов для round-robin. Предпочтительно host:port (как в API).
+# Допустимо и DSN: "quic://host:8443", "ssh://host:822" — для авто-[[servers]] в client.toml.
+# Пример адресов (TEST-NET-2, RFC 5737) — замените на свои
 servers = [
     "198.51.100.10:8443",
     "198.51.100.11:8443",
     "198.51.100.12:8443",
 ]
+# Схема dsn при автосоздании [[servers]], если в servers нет "://". По умолчанию quic.
+# client_toml_dsn_scheme = "quic"
 
 # Интервал проверки (секунды). Минимум в коде — 15.
 check_interval_sec = 60
@@ -129,6 +131,33 @@ github_download_timeout_sec = 300
 
 # Лимит POST в минуту на IP (скользящее окно 60 с); 0 = выкл. Переменная окружения: ANET_POST_RATE_LIMIT
 # api_post_rate_limit_per_minute = 0
+
+# --- Runtime локального anet-client ---
+# systemd (default на хосте) | process (Docker fat-container / без systemd).
+# Env: ANET_CLIENT_RUNTIME. PID-файл: anet_client_pid_file / ANET_CLIENT_PID_FILE
+# client_runtime = "systemd"
+# anet_client_pid_file = "/var/run/anet-client.pid"
+
+# --- Runtime удалённых anet-server ---
+# systemd (default) | docker — bootstrap/apply/restart и POST /servers/migrate-to-docker.
+# Per-host override в SQLite host_runtime. Env: ANET_SERVER_RUNTIME
+# server_runtime = "systemd"
+# anet_server_compose_dir = "/root/server/compose"   # default: {install_dir}/compose
+# anet_server_docker_project = "anet-server"
+
+# --- Политика failover (цикл проверки и POST /switch) ---
+# egress_first (default) — как сейчас: действие, если egress не совпал; или egress down и handshake плохой.
+# switcher_full — жёстче: not anet_ok или egress не совпал → смена endpoint + restart.
+# client_native — критерии как egress_first, но только systemctl restart без правки client.toml;
+#   POST /switch в этом режиме отвечает 400. Env: ANET_FAILOVER_POLICY
+# failover_policy = "egress_first"
+
+# --- События: кольцо в памяти (GET /events) + опциональные webhooks ---
+# event_history_max = 100   # 0 = не хранить; Env: ANET_EVENT_HISTORY_MAX
+# event_webhook_urls = ["https://hooks.example/anet-switcher"]
+# event_webhook_timeout_sec = 5   # Env: ANET_EVENT_WEBHOOK_TIMEOUT
+# Payload JSON POST: { "at", "kind", "ok", "detail" } — без секретов.
+# kind: switch | single_server_restart | apply | bootstrap | bootstrap_stack | configure | apply_client
 
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"

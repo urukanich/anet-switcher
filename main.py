@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 ANet Switcher — сервис переключения клиента ANet при обрыве VPN (round-robin).
-Основания для переподключения: недоступность ANet (handshake), egress IP != IP сервера.
+Основания для переподключения: в первую очередь egress IP ≠ IP сервера;
+handshake ANet — диагностика и запасной критерий, если egress недоступен.
 """
 from __future__ import annotations
 
@@ -15,7 +16,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request
 from pydantic import BaseModel, Field
 
@@ -33,10 +35,21 @@ from checker import (
     read_client_toml,
     set_client_toml_address,
     ensure_client_toml_servers,
+    client_service_action,
     restart_anet_client,
     parse_address,
     host_ports_equal,
 )
+from events import (
+    changes_client_endpoint,
+    configure_event_history,
+    emit as emit_event,
+    history_max as events_history_max,
+    list_events,
+    need_switch_for_policy,
+    normalize_failover_policy,
+)
+from server_runtime import remote_server_action, host_server_runtime, remote_probe_docker
 from remote_ssh import (
     command_to_shell_string,
     exec_allowed,
@@ -80,7 +93,7 @@ def _hydrate_state_from_disk(cfg: dict) -> None:
         _state["switch_history"] = hist
 
 
-def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
+def _record_switch(cfg: dict, from_addr: str, to_addr: str, *, reason: str | None = None) -> None:
     max_h = max(0, int(cfg.get("state_switch_history_max") or 0))
     now = time.time()
     with _state_lock:
@@ -99,17 +112,26 @@ def _record_switch(cfg: dict, from_addr: str, to_addr: str) -> None:
         hist_out = list(_state.get("switch_history") or [])
     save_persistent_state(cfg, sc, ls, hist_out)
     reset_speed_baseline()
+    detail: dict = {"from": from_addr, "to": to_addr}
+    if reason:
+        detail["reason"] = reason
+    emit_event("switch", True, detail, cfg=cfg)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
     validate_api_auth_config(cfg)
+    configure_event_history(int(cfg.get("event_history_max") or 0))
     _hydrate_state_from_disk(cfg)
     if cfg.get("servers"):
         t = threading.Thread(target=_run_check_loop, daemon=True)
         t.start()
-        log.info("ANet Switcher запущен, интервал проверки %s с", cfg["check_interval_sec"])
+        log.info(
+            "ANet Switcher запущен, интервал %s с, failover_policy=%s",
+            cfg["check_interval_sec"],
+            normalize_failover_policy(cfg.get("failover_policy")),
+        )
     else:
         log.info("Список серверов пуст — фоновые проверки не запущены")
     yield
@@ -261,8 +283,16 @@ class ClientApplyBody(BaseModel):
     dry_run: bool = Field(False, description="true: только превью, без записи на диск")
     restart: bool = Field(
         True,
-        description="После записи client.toml — systemctl restart anet_service_name на машине свитчера",
+        description="После записи client.toml — restart anet-client на машине свитчера",
     )
+
+
+class MigrateToDockerBody(BaseModel):
+    hosts: list[str] | None = Field(
+        None,
+        description="null — все хосты из servers; иначе IP/имена как в POST /servers/restart",
+    )
+    dry_run: bool = Field(False, description="true: только план без изменений на нодах")
 
 
 class ServerBootstrapBody(BaseModel):
@@ -284,7 +314,8 @@ class ServerBootstrapBody(BaseModel):
     )
     client_address: str | None = Field(
         None,
-        description="address в [main] клиента; по умолчанию host из SSH + порт из anet_listen",
+        description="Endpoint клиента (host:port); пишется в [[servers]].dsn и legacy [main] address; "
+        "по умолчанию host из SSH + порт из anet_listen",
     )
     bootstrap_server_template_name: str | None = Field(
         None,
@@ -325,7 +356,10 @@ class ServerBootstrapStackBody(BaseModel):
     )
     append_servers_entry: bool = Field(True, description="Добавить servers_entry в switcher.toml")
     write_client_toml: bool = Field(True, description="Записать client.toml и при наличии БД — client_templates")
-    client_address: str | None = Field(None, description="[main].address; иначе servers_entry или host:port")
+    client_address: str | None = Field(
+        None,
+        description="Endpoint клиента (host:port / для [[servers]].dsn); иначе servers_entry или host:port из anet_listen",
+    )
     bootstrap_server_template_name: str | None = None
     bootstrap_client_template_name: str | None = None
 
@@ -427,6 +461,7 @@ def _run_check_loop():
                 client_toml,
                 servers,
                 active=current_address or (servers[0] if servers else None),
+                dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
             )
             if ens.get("changed"):
                 log.info(
@@ -435,7 +470,7 @@ def _run_check_loop():
                     ens.get("count"),
                     ens.get("scheme") or "quic",
                 )
-                ok_r, msg_r = restart_anet_client(service_name)
+                ok_r, msg_r = restart_anet_client(cfg)
                 if ok_r:
                     reset_speed_baseline()
                     log.info("anet-client перезапущен после автосоздания [[servers]]")
@@ -465,17 +500,13 @@ def _run_check_loop():
             egress_matches = bool(
                 egress_ok and server_ip and (egress_ip.strip() == server_ip.strip())
             )
-            # Handshake-зонд (старый UDP Phase I/II) на anet ≥0.7 часто даёт ложный
-            # таймаут, пока VPN реально жив (egress == IP сервера). Не уводим
-            # round-robin только из-за anet_ok=false, если egress совпал.
-            # Переключение: egress не совпал с текущим сервером, либо egress-проверку
-            # сделать не удалось и handshake тоже не ок.
-            if egress_matches:
-                need_switch = False
-            elif not egress_ok:
-                need_switch = not anet_ok
-            else:
-                need_switch = True
+            policy = normalize_failover_policy(cfg.get("failover_policy"))
+            need_switch = need_switch_for_policy(
+                policy,
+                anet_ok=anet_ok,
+                egress_ok=egress_ok,
+                egress_matches=egress_matches,
+            )
 
             with _state_lock:
                 _state["current_server"] = current_address
@@ -485,62 +516,80 @@ def _run_check_loop():
                 _state["egress_ok"] = egress_ok
                 _state["last_check_at"] = time.time()
 
-            if not anet_ok and egress_matches:
+            if not anet_ok and egress_matches and policy != "switcher_full":
                 log.info(
-                    "ANet handshake: %s — игнор для switch (egress %s == server)",
+                    "ANet handshake: %s — игнор для switch (policy=%s, egress %s == server)",
                     anet_msg,
+                    policy,
                     egress_ip,
                 )
 
             if need_switch:
-                reason = []
+                reason_parts = []
                 if not anet_ok:
-                    reason.append(f"ANet: {anet_msg}")
+                    reason_parts.append(f"ANet: {anet_msg}")
                 if not egress_matches:
-                    reason.append(f"egress {egress_ip or '?'} != server {server_ip or '?'}")
-                log.warning("Переключение: %s", "; ".join(reason))
+                    reason_parts.append(f"egress {egress_ip or '?'} != server {server_ip or '?'}")
+                reason_str = "; ".join(reason_parts) or policy
+                log.warning("Переключение (%s): %s", policy, reason_str)
+
+                # client_native / один сервер: только restart без смены endpoint
+                do_change_endpoint = changes_client_endpoint(policy) and len(servers) > 1
+                if not do_change_endpoint:
+                    now = time.time()
+                    with _state_lock:
+                        last_rs = _state.get("last_single_server_restart_at")
+                        if last_rs is not None and (now - last_rs) < SINGLE_SERVER_RESTART_COOLDOWN_SEC:
+                            time.sleep(interval)
+                            continue
+                    why = "client_native" if not changes_client_endpoint(policy) else "один сервер"
+                    log.warning("Перезапуск %s без смены endpoint (%s)", service_name, why)
+                    ok, msg = restart_anet_client(cfg)
+                    with _state_lock:
+                        _state["last_single_server_restart_at"] = time.time()
+                        if ok:
+                            _state["last_error"] = None
+                        else:
+                            _state["last_error"] = f"restart ({why}): {msg}"
+                    emit_event(
+                        "single_server_restart",
+                        ok,
+                        {
+                            "service": service_name,
+                            "policy": policy,
+                            "reason": reason_str,
+                            "message": msg,
+                        },
+                        cfg=cfg,
+                    )
+                    if ok:
+                        reset_speed_baseline()
+                        log.info("anet-client перезапущен (%s)", why)
+                    else:
+                        log.error("Не удалось перезапустить %s: %s", service_name, msg)
+                    time.sleep(interval)
+                    continue
 
                 next_addr = _next_server_round_robin(servers, current_address)
                 if not next_addr or next_addr == current_address:
-                    if len(servers) == 1:
-                        now = time.time()
-                        with _state_lock:
-                            last_rs = _state.get("last_single_server_restart_at")
-                            if last_rs is not None and (now - last_rs) < SINGLE_SERVER_RESTART_COOLDOWN_SEC:
-                                time.sleep(interval)
-                                continue
-                        log.warning(
-                            "Один сервер в servers — перезапуск %s без смены address",
-                            service_name,
-                        )
-                        ok, msg = restart_anet_client(service_name)
-                        with _state_lock:
-                            _state["last_single_server_restart_at"] = time.time()
-                            if ok:
-                                _state["last_error"] = None
-                            else:
-                                _state["last_error"] = f"restart (один сервер): {msg}"
-                        if ok:
-                            reset_speed_baseline()
-                            log.info("anet-client перезапущен (один сервер в конфиге)")
-                        else:
-                            log.error("Не удалось перезапустить %s: %s", service_name, msg)
-                        time.sleep(interval)
-                        continue
-
                     log.warning("Нет другого сервера для переключения")
                     with _state_lock:
                         _state["last_error"] = "нет другого сервера"
                     time.sleep(interval)
                     continue
 
-                if set_client_toml_address(client_toml, next_addr, servers_pool=servers):
-                    ok, msg = restart_anet_client(service_name)
+                if set_client_toml_address(
+                    client_toml,
+                    next_addr,
+                    servers_pool=servers,
+                    dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
+                ):
+                    ok, msg = restart_anet_client(cfg)
                     if ok:
                         with _state_lock:
                             _state["current_server"] = next_addr
                             _state["last_error"] = None
-                        _record_switch(cfg, current_address, next_addr)
+                        _record_switch(cfg, current_address, next_addr, reason=reason_str)
                         log.info("Переключено на %s, anet-client перезапущен", next_addr)
                     else:
                         with _state_lock:
@@ -560,7 +609,12 @@ def _run_check_loop():
 
 @app.get("/", tags=["general"])
 def root():
-    return {"service": "anet-switcher", "docs": "/docs"}
+    return {
+        "service": "anet-switcher",
+        "docs": "/docs",
+        "ui": "/ui/",
+        "events": "/events",
+    }
 
 
 @app.get("/health", tags=["general"])
@@ -659,6 +713,18 @@ def updates_apply(body: UpdatesApplyBody):
         )
     try:
         result = run_apply(cfg, body.target, ver, server_hosts)
+        emit_event(
+            "apply",
+            bool(result.get("ok")),
+            {
+                "target": body.target,
+                "version": ver,
+                "tag": result.get("tag"),
+                "error": result.get("error"),
+                "background": False,
+            },
+            cfg=cfg,
+        )
         code = 200 if result.get("ok") else 500
         return JSONResponse(result, status_code=code)
     finally:
@@ -694,11 +760,20 @@ def servers_status(
     Для каждого сервера возвращаются ok/message и время проверки в мс.
     """
     cfg = load_config()
-    return collect_servers_status(
+    out = collect_servers_status(
         cfg,
         include_diagnostics=include_diagnostics,
         include_icmp=include_icmp,
     )
+    for row in out.get("servers") or []:
+        host = (row.get("host") or "").strip()
+        if not host:
+            addr = (row.get("server") or "").strip()
+            host, _ = parse_address(addr) if addr else ("", None)
+        if host:
+            row["runtime"] = host_server_runtime(cfg, host)
+    out["default_server_runtime"] = cfg.get("server_runtime") or "systemd"
+    return out
 
 
 @app.get("/servers/observability", tags=["servers"])
@@ -734,6 +809,12 @@ def servers_observability(
             include_icmp=include_icmp,
         ),
     }
+    for row in out.get("servers") or []:
+        addr = (row.get("server") or "").strip()
+        host, _ = parse_address(addr) if addr else ("", 0)
+        if host:
+            row["runtime"] = host_server_runtime(cfg, host)
+    out["default_server_runtime"] = cfg.get("server_runtime") or "systemd"
     if include_speed:
         out["speed"] = build_speed_report(cfg)
     else:
@@ -793,6 +874,17 @@ def servers_bootstrap(body: ServerBootstrapBody):
             bootstrap_client_template_name=(
                 str(body.bootstrap_client_template_name).strip() if body.bootstrap_client_template_name else None
             ),
+        )
+        emit_event(
+            "bootstrap",
+            bool(out.get("ok")),
+            {
+                "hosts": targets,
+                "version": body.version.strip() or "latest",
+                "dry_run": bool(body.dry_run),
+                "error": out.get("error"),
+            },
+            cfg=cfg,
         )
         if not out.get("ok") and out.get("error") and not out.get("results"):
             code = 400 if out.get("error_code") == "host_not_allowlisted" else 500
@@ -859,6 +951,17 @@ def servers_bootstrap_stack(body: ServerBootstrapStackBody):
                 str(body.bootstrap_client_template_name).strip() if body.bootstrap_client_template_name else None
             ),
             run_bootstrap_fn=run_bootstrap,
+        )
+        emit_event(
+            "bootstrap_stack",
+            bool(out.get("ok")),
+            {
+                "ssh_host": str(body.ssh_host).strip(),
+                "version": body.version.strip() or "latest",
+                "dry_run": bool(body.dry_run),
+                "error": out.get("error"),
+            },
+            cfg=cfg,
         )
         code = 200 if out.get("ok") else 500
         if not out.get("ok"):
@@ -1099,7 +1202,11 @@ def servers_config_client_templates_upsert(body: ClientConfigTemplateBody):
     if ce:
         return ce
     try:
-        return server_cfg_db.upsert_client_template(cfg, body.name, body.body)
+        from checker import analyze_client_toml_text
+
+        meta = server_cfg_db.upsert_client_template(cfg, body.name, body.body)
+        fmt = analyze_client_toml_text(body.body or "")
+        return {**meta, "client_toml_format": fmt}
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
@@ -1140,6 +1247,17 @@ def servers_config_apply_client(body: ClientApplyBody):
             str(body.template_name).strip(),
             dry_run=bool(body.dry_run),
             restart=bool(body.restart),
+        )
+        emit_event(
+            "apply_client",
+            bool(out.get("ok")),
+            {
+                "template_name": str(body.template_name).strip(),
+                "dry_run": bool(body.dry_run),
+                "restart": bool(body.restart),
+                "error": out.get("error"),
+            },
+            cfg=cfg,
         )
         if not out.get("ok") and out.get("error_code") == "client_template_not_found":
             return JSONResponse(out, status_code=404)
@@ -1184,6 +1302,20 @@ def servers_configure(body: ServersConfigureBody):
             host_group=hg,
             host_groups_any=hga,
         )
+        emit_event(
+            "configure",
+            bool(out.get("ok")),
+            {
+                "hosts": body.hosts,
+                "template_name": tn,
+                "host_group": hg,
+                "dry_run": bool(body.dry_run),
+                "restart": bool(body.restart),
+                "error": out.get("error"),
+                "error_code": out.get("error_code"),
+            },
+            cfg=cfg,
+        )
         ec = out.get("error_code")
         if ec in (
             "host_not_in_servers",
@@ -1195,6 +1327,45 @@ def servers_configure(body: ServersConfigureBody):
             "configure_host_groups_any_empty",
             "configure_host_groups_union_missing",
         ):
+            return JSONResponse(out, status_code=400)
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.post("/servers/migrate-to-docker", tags=["servers"])
+def servers_migrate_to_docker(body: MigrateToDockerBody = Body(default_factory=MigrateToDockerBody)):
+    """
+    Миграция anet-server с systemd на Docker Compose на выбранных хостах.
+    Нужны remote_management_enabled и docker на ноде. Событие kind=migrate_to_docker.
+    """
+    cfg = load_config()
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {"ok": False, "error": "занят слот (идёт apply, bootstrap или configure)"},
+            status_code=409,
+        )
+    try:
+        from migrate_to_docker import run_migrate_to_docker
+
+        out = run_migrate_to_docker(cfg, body.hosts, dry_run=bool(body.dry_run))
+        emit_event(
+            "migrate_to_docker",
+            bool(out.get("ok")),
+            {
+                "hosts": body.hosts,
+                "dry_run": bool(body.dry_run),
+                "error": out.get("error"),
+                "results_ok": sum(1 for r in (out.get("results") or []) if r.get("ok")),
+                "results_total": len(out.get("results") or []),
+            },
+            cfg=cfg,
+        )
+        if out.get("error_code") in ("host_not_in_servers", "hosts_empty"):
             return JSONResponse(out, status_code=400)
         code = 200 if out.get("ok") else 500
         return JSONResponse(out, status_code=code)
@@ -1216,13 +1387,21 @@ def servers_batch_restart(body: BatchRestartBody = Body(default_factory=BatchRes
     ssh_port = int(cfg.get("ssh_port", 22))
     user = cfg.get("ssh_remote_user") or "root"
     key_path = cfg.get("ssh_key_path")
-    svc = cfg.get("anet_server_service_name") or "anet-server"
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     results = []
     for h in hosts:
         try:
-            code, out, err_txt = systemd_remote_action(h, ssh_port, user, key_path, svc, "restart", timeout)
-            results.append({"host": h, "ok": code == 0, "exit_code": code, "stdout": out, "stderr": err_txt})
+            code, out, err_txt = remote_server_action(
+                cfg, h, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=timeout
+            )
+            results.append({
+                "host": h,
+                "ok": code == 0,
+                "exit_code": code,
+                "stdout": out,
+                "stderr": err_txt,
+                "runtime": host_server_runtime(cfg, h),
+            })
         except Exception as e:
             log.warning("SSH restart %s: %s", h, e)
             results.append({"host": h, "ok": False, "exit_code": -1, "stdout": "", "stderr": str(e)})
@@ -1275,11 +1454,19 @@ def server_remote_stop(host: str):
     ssh_port = int(cfg.get("ssh_port", 22))
     user = cfg.get("ssh_remote_user") or "root"
     key_path = cfg.get("ssh_key_path")
-    svc = cfg.get("anet_server_service_name") or "anet-server"
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     try:
-        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "stop", timeout)
-        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+        code, out, err_txt = remote_server_action(
+            cfg, host, "stop", ssh_port=ssh_port, user=user, key_path=key_path, timeout=timeout
+        )
+        return {
+            "ok": code == 0,
+            "host": host,
+            "exit_code": code,
+            "stdout": out,
+            "stderr": err_txt,
+            "runtime": host_server_runtime(cfg, host),
+        }
     except Exception as e:
         log.warning("SSH stop %s: %s", host, e)
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
@@ -1297,11 +1484,19 @@ def server_remote_start(host: str):
     ssh_port = int(cfg.get("ssh_port", 22))
     user = cfg.get("ssh_remote_user") or "root"
     key_path = cfg.get("ssh_key_path")
-    svc = cfg.get("anet_server_service_name") or "anet-server"
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     try:
-        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "start", timeout)
-        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+        code, out, err_txt = remote_server_action(
+            cfg, host, "start", ssh_port=ssh_port, user=user, key_path=key_path, timeout=timeout
+        )
+        return {
+            "ok": code == 0,
+            "host": host,
+            "exit_code": code,
+            "stdout": out,
+            "stderr": err_txt,
+            "runtime": host_server_runtime(cfg, host),
+        }
     except Exception as e:
         log.warning("SSH start %s: %s", host, e)
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
@@ -1319,11 +1514,19 @@ def server_remote_restart(host: str):
     ssh_port = int(cfg.get("ssh_port", 22))
     user = cfg.get("ssh_remote_user") or "root"
     key_path = cfg.get("ssh_key_path")
-    svc = cfg.get("anet_server_service_name") or "anet-server"
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     try:
-        code, out, err_txt = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", timeout)
-        return {"ok": code == 0, "host": host, "exit_code": code, "stdout": out, "stderr": err_txt}
+        code, out, err_txt = remote_server_action(
+            cfg, host, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=timeout
+        )
+        return {
+            "ok": code == 0,
+            "host": host,
+            "exit_code": code,
+            "stdout": out,
+            "stderr": err_txt,
+            "runtime": host_server_runtime(cfg, host),
+        }
     except Exception as e:
         log.warning("SSH restart %s: %s", host, e)
         return JSONResponse({"ok": False, "host": host, "error": str(e)}, status_code=502)
@@ -1367,15 +1570,34 @@ def status(
 ):
     cfg = load_config()
     servers = list(cfg.get("servers") or [])
+    policy = normalize_failover_policy(cfg.get("failover_policy"))
     with _state_lock:
         s = _state.copy()
     s.pop("last_single_server_restart_at", None)
     s["single_server"] = len(servers) == 1
-    s["can_switch"] = len(servers) > 1
+    s["can_switch"] = len(servers) > 1 and changes_client_endpoint(policy)
+    s["failover_policy"] = policy
+    s["client_runtime"] = (cfg.get("client_runtime") or "systemd")
+    s["server_runtime"] = (cfg.get("server_runtime") or "systemd")
     s["local_anet_client"] = local_anet_client_install_report(cfg)
     if include_speed:
         s["speed"] = build_speed_report(cfg)
     return JSONResponse(s)
+
+
+@app.get("/events", tags=["general"])
+def events_list(
+    limit: int = Query(100, ge=1, le=500, description="Сколько последних событий вернуть"),
+):
+    """Кольцо событий в памяти процесса (switch, apply, bootstrap, configure, …)."""
+    cfg = load_config()
+    return {
+        "events": list_events(limit=limit),
+        "history_max": events_history_max(),
+        "webhook_urls_configured": len(
+            [u for u in (cfg.get("event_webhook_urls") or []) if u and str(u).strip()]
+        ),
+    }
 
 
 @app.post("/switch", tags=["switcher"])
@@ -1385,6 +1607,19 @@ def switch_next():
     servers = list(cfg.get("servers") or [])
     client_toml = Path(cfg["client_toml_path"])
     service_name = cfg["anet_service_name"]
+    policy = normalize_failover_policy(cfg.get("failover_policy"))
+
+    if not changes_client_endpoint(policy):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "failover_policy=client_native — принудительный POST /switch отключён "
+                "(endpoint в client.toml не меняется; failover у anet-client)",
+                "failover_policy": policy,
+                "can_switch": False,
+            },
+            status_code=400,
+        )
 
     if not servers:
         return JSONResponse({"ok": False, "error": "список серверов пуст"}, status_code=400)
@@ -1405,25 +1640,50 @@ def switch_next():
         client_toml,
         servers,
         active=current_address or (servers[0] if servers else None),
+        dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
     )
     current_address, _ = read_client_toml(client_toml)
     next_addr = _next_server_round_robin(servers, current_address)
     if not next_addr:
         return JSONResponse({"ok": False, "error": "не удалось выбрать следующий сервер"}, status_code=400)
 
-    if not set_client_toml_address(client_toml, next_addr, servers_pool=servers):
+    if not set_client_toml_address(
+        client_toml,
+        next_addr,
+        servers_pool=servers,
+        dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
+    ):
         return JSONResponse({"ok": False, "error": "не удалось записать client.toml"}, status_code=500)
 
-    ok, msg = restart_anet_client(service_name)
+    ok, msg = restart_anet_client(cfg)
     if not ok:
         return JSONResponse({"ok": False, "error": f"restart: {msg}"}, status_code=500)
 
     with _state_lock:
         _state["current_server"] = next_addr
         _state["last_error"] = None
-    _record_switch(cfg, current_address or "", next_addr)
+    _record_switch(cfg, current_address or "", next_addr, reason="POST /switch")
 
     return {"ok": True, "switched_to": next_addr}
+
+
+_WEB_DIST = Path(__file__).resolve().parent / "web" / "dist"
+if _WEB_DIST.is_dir():
+    _ui_assets = _WEB_DIST / "assets"
+    if _ui_assets.is_dir():
+        app.mount("/ui/assets", StaticFiles(directory=str(_ui_assets)), name="ui-assets")
+
+    @app.get("/ui", include_in_schema=False)
+    @app.get("/ui/", include_in_schema=False)
+    @app.get("/ui/{full_path:path}", include_in_schema=False)
+    def ui_spa(full_path: str = ""):
+        """SPA кабинет: client-side router, всё кроме /ui/assets → index.html."""
+        if full_path.startswith("assets/"):
+            return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+        index = _WEB_DIST / "index.html"
+        if not index.is_file():
+            return JSONResponse({"ok": False, "error": "web UI не собран (web/dist)"}, status_code=404)
+        return FileResponse(index)
 
 
 if __name__ == "__main__":

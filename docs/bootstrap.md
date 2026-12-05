@@ -25,7 +25,7 @@
 Включите **`anet_server_configure_enabled`** и путь к БД **`anet_server_config_db`**.
 
 - **POST /servers/config/import/server** — по SSH прочитать **`server.toml`** с хоста из **`servers`** и сохранить запись в **`server_templates`**.
-- **POST /servers/config/import/client** — прочитать локальный **`client.toml`** (по умолчанию **`client_toml_path`**) и сохранить в **`client_templates`**.
+- **POST /servers/config/import/client** — прочитать локальный **`client.toml`** (по умолчанию **`client_toml_path`**) и сохранить в **`client_templates`**. Для ANet ≥0.7 в шаблоне желателен **`[[servers]]`**; без него apply на диск всё равно допишет блоки из **`servers`** (см. **manual.md** → «ANet ≥0.7»).
 
 Дальше правки шаблонов в SQLite, **POST /servers/config/bindings** и **POST /servers/configure**. Файл SQLite содержит секреты — ограничьте права на диске.
 

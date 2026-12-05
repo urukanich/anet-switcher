@@ -20,7 +20,15 @@ from anet_client_placeholders import build_greenfield_client_toml
 from anet_ed25519_keygen import generate_client_keypair, generate_server_signing_keypair
 from anet_server_placeholders import build_server_toml_placeholder_map
 from bootstrap_local_tls import local_generate_quic_tls_pems
-from remote_ssh import run_remote_command, sftp_put_file, systemd_remote_action
+from remote_ssh import run_remote_command, sftp_put_file
+from server_runtime import (
+    builtin_compose_yml,
+    compose_config_dir,
+    compose_dir,
+    default_server_runtime,
+    docker_compose_cmd,
+    remote_server_action,
+)
 from updates import invalidate_github_release_cache, normalize_tag
 from updates_apply import (
     asset_browser_url,
@@ -283,17 +291,21 @@ def bootstrap_one_host(
     tname_db = (bootstrap_server_template_name or "").strip() or f"bootstrap-server-{_sanitize_bootstrap_stem(host)}"
     cname_db = (bootstrap_client_template_name or "").strip() or f"bootstrap-client-{_sanitize_bootstrap_stem(host)}"
 
+    deploy_runtime = default_server_runtime(cfg)
+
     if dry_run:
         return {
             "host": host,
             "ok": True,
             "dry_run": True,
+            "runtime": deploy_runtime,
             "install_dir": install_dir,
             "remote_binary": f"{install_dir}/{bin_name}",
             "remote_server_toml": remote_toml,
-            "remote_unit": unit_path,
+            "remote_unit": unit_path if deploy_runtime == "systemd" else None,
+            "compose_dir": compose_dir(cfg) if deploy_runtime == "docker" else None,
             "server_toml_bytes": len(server_body.encode("utf-8")),
-            "unit_bytes": len(unit_body.encode("utf-8")),
+            "unit_bytes": len(unit_body.encode("utf-8")) if deploy_runtime == "systemd" else 0,
             "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
             "probe": probe,
             "client_fingerprint": client_fp,
@@ -305,9 +317,11 @@ def bootstrap_one_host(
         }
 
     if if_present == "reinstall" and has_any:
-        code, _, e = systemd_remote_action(host, ssh_port, user, key_path, svc, "stop", tmo)
+        code, _, e = remote_server_action(
+            cfg, host, "stop", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+        )
         if code != 0:
-            log.warning("bootstrap reinstall: stop %s на %s: %s", svc, host, e)
+            log.warning("bootstrap reinstall: stop на %s: %s", host, e)
 
     try:
         code, _, e2 = run_remote_command(
@@ -386,40 +400,98 @@ def bootstrap_one_host(
             if code != 0:
                 return {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
 
-        with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
-            tf.write(unit_body)
-            upath = Path(tf.name)
-        try:
-            sftp_put_file(host, ssh_port, user, key_path, upath, unit_path + ".new", min(tmo, 120.0), mode=0o644)
-        finally:
-            upath.unlink(missing_ok=True)
-        code, out, err = run_remote_command(
-            host,
-            ssh_port,
-            user,
-            key_path,
-            f"mv -f {shlex.quote(unit_path + '.new')} {shlex.quote(unit_path)} "
-            f"&& chmod 644 {shlex.quote(unit_path)}",
-            tmo,
-        )
-        if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or f"mv unit exit {code}").strip()}
+        if deploy_runtime == "docker":
+            code, out, err = run_remote_command(
+                host, ssh_port, user, key_path, "command -v docker >/dev/null", tmo
+            )
+            if code != 0:
+                return {
+                    "host": host,
+                    "ok": False,
+                    "error": "на ноде нет docker (нужен для server_runtime=docker)",
+                }
+            cdir = compose_dir(cfg)
+            cfg_dir = compose_config_dir(cfg)
+            mkdir_cmd = (
+                f"mkdir -p {shlex.quote(cdir)} {shlex.quote(cfg_dir)} "
+                f"&& cp -a {shlex.quote(remote_toml)} {shlex.quote(cfg_dir + '/' + server_toml_name)}"
+            )
+            code, out, err = run_remote_command(host, ssh_port, user, key_path, mkdir_cmd, tmo)
+            if code != 0:
+                return {
+                    "host": host,
+                    "ok": False,
+                    "error": (err or out or f"prepare compose dirs exit {code}").strip(),
+                }
+            compose_body = builtin_compose_yml(cfg)
+            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
+                tf.write(compose_body)
+                cpath = Path(tf.name)
+            try:
+                sftp_put_file(
+                    host, ssh_port, user, key_path, cpath, f"{cdir}/compose.yml", min(tmo, 120.0), mode=0o644
+                )
+            finally:
+                cpath.unlink(missing_ok=True)
+            up_cmd = docker_compose_cmd(cfg, "up", "-d", "--pull", "missing")
+            code, out, err = run_remote_command(host, ssh_port, user, key_path, up_cmd, tmo)
+            if code != 0:
+                return {
+                    "host": host,
+                    "ok": False,
+                    "error": (err or out or "docker compose up failed").strip(),
+                }
+            try:
+                from server_config_db import set_host_runtime
 
-        code, out, err = run_remote_command(host, ssh_port, user, key_path, "systemctl daemon-reload", tmo)
-        if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or "daemon-reload failed").strip()}
+                set_host_runtime(cfg, host, "docker")
+            except Exception as e:
+                log.warning("set_host_runtime docker %s: %s", host, e)
+            unit_path_out = None
+            runtime_out = "docker"
+        else:
+            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
+                tf.write(unit_body)
+                upath = Path(tf.name)
+            try:
+                sftp_put_file(host, ssh_port, user, key_path, upath, unit_path + ".new", min(tmo, 120.0), mode=0o644)
+            finally:
+                upath.unlink(missing_ok=True)
+            code, out, err = run_remote_command(
+                host,
+                ssh_port,
+                user,
+                key_path,
+                f"mv -f {shlex.quote(unit_path + '.new')} {shlex.quote(unit_path)} "
+                f"&& chmod 644 {shlex.quote(unit_path)}",
+                tmo,
+            )
+            if code != 0:
+                return {"host": host, "ok": False, "error": (err or out or f"mv unit exit {code}").strip()}
 
-        code, out, err = run_remote_command(
-            host, ssh_port, user, key_path, f"systemctl enable {shlex.quote(svc)}", tmo
-        )
-        if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or "systemctl enable failed").strip()}
+            code, out, err = run_remote_command(host, ssh_port, user, key_path, "systemctl daemon-reload", tmo)
+            if code != 0:
+                return {"host": host, "ok": False, "error": (err or out or "daemon-reload failed").strip()}
 
-        code, out, err = run_remote_command(
-            host, ssh_port, user, key_path, f"systemctl start {shlex.quote(svc)}", tmo
-        )
-        if code != 0:
-            return {"host": host, "ok": False, "error": (err or out or "systemctl start failed").strip()}
+            code, out, err = run_remote_command(
+                host, ssh_port, user, key_path, f"systemctl enable {shlex.quote(svc)}", tmo
+            )
+            if code != 0:
+                return {"host": host, "ok": False, "error": (err or out or "systemctl enable failed").strip()}
+
+            code, out, err = run_remote_command(
+                host, ssh_port, user, key_path, f"systemctl start {shlex.quote(svc)}", tmo
+            )
+            if code != 0:
+                return {"host": host, "ok": False, "error": (err or out or "systemctl start failed").strip()}
+            try:
+                from server_config_db import set_host_runtime
+
+                set_host_runtime(cfg, host, "systemd")
+            except Exception as e:
+                log.warning("set_host_runtime systemd %s: %s", host, e)
+            unit_path_out = unit_path
+            runtime_out = "systemd"
 
         out: dict[str, Any] = {
             "host": host,
@@ -428,7 +500,8 @@ def bootstrap_one_host(
             "install_dir": install_dir,
             "binary": f"{install_dir}/{bin_name}",
             "server_toml": remote_toml,
-            "unit": unit_path,
+            "unit": unit_path_out,
+            "runtime": runtime_out,
             "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
             "client_fingerprint": client_fp,
             "server_public_signing_key": srv_sign_pub,

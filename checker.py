@@ -9,9 +9,11 @@ import base64
 import hashlib
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 NONCE_LEN = 12
@@ -439,17 +441,35 @@ def _detect_client_dsn_scheme(text: str, default: str = "quic") -> str:
     }.get(mode, default)
 
 
+def entry_dsn_scheme(entry: str, default: str = "quic") -> str:
+    """Схема из quic://host:port; иначе default (обычно client_toml_dsn_scheme)."""
+    raw = (entry or "").strip()
+    if "://" not in raw:
+        return (default or "quic").strip() or "quic"
+    from urllib.parse import urlparse
+
+    scheme = (urlparse(raw).scheme or "").strip().lower()
+    return scheme or ((default or "quic").strip() or "quic")
+
+
+def canonical_server_endpoint(entry: str) -> str | None:
+    """Для API/сравнений: всегда host:port (DSN в switcher.toml тоже принимается)."""
+    s = (entry or "").strip()
+    if not s:
+        return None
+    try:
+        h, p = parse_address(s)
+        return format_host_port(h, p)
+    except Exception:
+        return None
+
+
 def _normalize_host_port_list(entries: list[str]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for raw in entries or []:
-        s = (raw or "").strip()
-        if not s:
-            continue
-        try:
-            h, p = parse_address(s)
-            hp = format_host_port(h, p)
-        except Exception:
+        hp = canonical_server_endpoint(str(raw) if raw is not None else "")
+        if not hp:
             continue
         key = hp.lower()
         if key in seen:
@@ -459,25 +479,71 @@ def _normalize_host_port_list(entries: list[str]) -> list[str]:
     return out
 
 
-def _format_auto_servers_blocks(
-    ordered: list[str],
+def _servers_entries_with_schemes(
+    entries: list[str],
     *,
-    scheme: str = "quic",
+    default_scheme: str = "quic",
+) -> list[tuple[str, str]]:
+    """Уникальные (host:port, scheme) с сохранением порядка; схема из DSN или default."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in entries or []:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        hp = canonical_server_endpoint(s)
+        if not hp:
+            continue
+        key = hp.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((hp, entry_dsn_scheme(s, default_scheme)))
+    return out
+
+
+def _format_auto_servers_blocks(
+    ordered: list[tuple[str, str]],
+    *,
     timeout_secs: int = 10,
 ) -> str:
+    """ordered: список (host:port, scheme)."""
     lines = [
         "",
         "# --- anet-switcher: автосозданы блоки servers для нового anet-client ---",
         "",
     ]
-    for i, hp in enumerate(ordered):
-        dsn = f"{scheme}://{hp}"
+    for i, (hp, scheme) in enumerate(ordered):
+        sch = (scheme or "quic").strip() or "quic"
+        dsn = f"{sch}://{hp}"
         lines.append("[[servers]]")
         lines.append(f'name = "node-{i + 1}"')
         lines.append(f'dsn = "{dsn}"')
         lines.append(f"timeout_secs = {int(timeout_secs)}")
         lines.append("")
     return "\n".join(lines)
+
+
+def analyze_client_toml_text(text: str) -> dict:
+    """
+    Мягкая проверка формата client.toml под anet-client ≥0.7.
+    Не отвергает legacy: только флаги и warnings (обратная совместимость).
+    """
+    has_servers = _client_toml_has_servers_dsn(text or "")
+    has_legacy = bool(
+        re.search(r'^\s*address\s*=\s*["\'][^"\']+["\']', text or "", re.MULTILINE)
+    )
+    warnings: list[str] = []
+    if not has_servers:
+        warnings.append(
+            "нет [[servers]] с dsn — anet-client ≥0.7 требует непустой список; "
+            "свитчер допишет блоки из servers (ensure / apply-client / цикл проверки)"
+        )
+    return {
+        "has_servers_dsn": has_servers,
+        "has_legacy_address": has_legacy,
+        "warnings": warnings,
+    }
 
 
 def _insert_servers_chunk(text: str, chunk: str) -> str:
@@ -521,25 +587,26 @@ def ensure_client_toml_servers(
         n = sum(1 for _s, _e, b in _iter_servers_blocks(text) if _dsn_from_servers_block(b))
         return {"ok": True, "changed": False, "count": n}
 
-    pool = _normalize_host_port_list(list(servers or []))
+    default_scheme = (dsn_scheme or "").strip() or _detect_client_dsn_scheme(text)
+    pool = _servers_entries_with_schemes(list(servers or []), default_scheme=default_scheme)
     active_hp = None
+    active_scheme = default_scheme
     if active and str(active).strip():
-        try:
-            h, p = parse_address(str(active).strip())
-            active_hp = format_host_port(h, p)
-        except Exception:
-            active_hp = None
+        active_raw = str(active).strip()
+        active_hp = canonical_server_endpoint(active_raw)
+        active_scheme = entry_dsn_scheme(active_raw, default_scheme)
     if not active_hp:
-        # legacy address из файла
+        # legacy address / первый dsn из файла
         cur, _ = read_client_toml(path)
         active_hp = cur
+        active_scheme = default_scheme
 
-    ordered: list[str] = []
+    ordered: list[tuple[str, str]] = []
     if active_hp:
-        ordered.append(active_hp)
-    for hp in pool:
-        if not any(host_ports_equal(hp, x) for x in ordered):
-            ordered.append(hp)
+        ordered.append((active_hp, active_scheme))
+    for hp, sch in pool:
+        if not any(host_ports_equal(hp, x[0]) for x in ordered):
+            ordered.append((hp, sch))
     if not ordered:
         return {
             "ok": False,
@@ -548,11 +615,15 @@ def ensure_client_toml_servers(
             "error": "не из чего собрать [[servers]] (пустой servers и нет address)",
         }
 
-    scheme = (dsn_scheme or "").strip() or _detect_client_dsn_scheme(text)
-    chunk = _format_auto_servers_blocks(ordered, scheme=scheme, timeout_secs=timeout_secs)
+    chunk = _format_auto_servers_blocks(ordered, timeout_secs=timeout_secs)
     new_text = _insert_servers_chunk(text, chunk)
     path.write_text(new_text, encoding="utf-8")
-    return {"ok": True, "changed": True, "count": len(ordered), "scheme": scheme}
+    return {
+        "ok": True,
+        "changed": True,
+        "count": len(ordered),
+        "scheme": ordered[0][1],
+    }
 
 
 def read_client_toml(path: Path) -> tuple[str | None, dict | None]:
@@ -737,6 +808,13 @@ def set_client_toml_address(
     return True
 
 
+def normalize_client_runtime(raw: str | None) -> str:
+    p = (raw or "systemd").strip().lower()
+    if p not in ("systemd", "process"):
+        return "systemd"
+    return p
+
+
 def systemctl_action(service_name: str, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
     """Локально: systemctl start|stop|restart. Возвращает (успех, сообщение)."""
     action = (action or "").strip().lower()
@@ -763,9 +841,140 @@ def systemctl_action(service_name: str, action: str, timeout_sec: float = 60.0) 
         return False, str(e)
 
 
-def restart_anet_client(service_name: str) -> tuple[bool, str]:
-    """Перезапуск systemd-сервиса anet-client. Возвращает (успех, сообщение)."""
-    return systemctl_action(service_name, "restart", timeout_sec=30.0)
+def _client_pid_path(cfg: dict) -> Path:
+    raw = (cfg.get("anet_client_pid_file") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path("/var/run/anet-client.pid")
+
+
+def _client_binary_path(cfg: dict) -> Path:
+    install_dir = Path((cfg.get("anet_client_install_dir") or "/opt/anet-client").strip()).expanduser()
+    bin_name = (cfg.get("anet_client_binary_name") or "anet-client").strip() or "anet-client"
+    return install_dir / bin_name
+
+
+def _read_pid(pid_file: Path) -> int | None:
+    try:
+        raw = pid_file.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        return int(raw.split()[0])
+    except (OSError, ValueError):
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
+    """
+    Локально без systemd: управление anet-client по PID-файлу (режим Docker / client_runtime=process).
+    client.toml — из cfg client_toml_path (рабочий каталог = dirname или install_dir).
+    """
+    action = (action or "").strip().lower()
+    if action not in ("start", "stop", "restart"):
+        return False, "action: start, stop или restart"
+    binary = _client_binary_path(cfg)
+    pid_file = _client_pid_path(cfg)
+    client_toml = Path(cfg.get("client_toml_path") or "/opt/anet-client/client.toml").expanduser()
+    workdir = client_toml.parent if client_toml.parent.is_dir() else binary.parent
+
+    def _stop() -> tuple[bool, str]:
+        pid = _read_pid(pid_file)
+        if pid is None or not _pid_alive(pid):
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return True, "already stopped"
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            return False, f"SIGTERM: {e}"
+        deadline = time.time() + min(float(timeout_sec), 60.0)
+        while time.time() < deadline:
+            if not _pid_alive(pid):
+                try:
+                    pid_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return True, "ok"
+            time.sleep(0.2)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            pid_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return True, "killed"
+
+    def _start() -> tuple[bool, str]:
+        if not binary.is_file():
+            return False, f"нет бинарника {binary}"
+        pid = _read_pid(pid_file)
+        if pid is not None and _pid_alive(pid):
+            return True, "already running"
+        try:
+            pid_file.parent.mkdir(parents=True, exist_ok=True)
+            log_path = workdir / "anet-client.process.log"
+            logf = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 — живёт с процессом
+            proc = subprocess.Popen(
+                [str(binary)],
+                cwd=str(workdir),
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            pid_file.write_text(str(proc.pid) + "\n", encoding="utf-8")
+            time.sleep(0.3)
+            if proc.poll() is not None:
+                return False, f"процесс сразу вышел (code={proc.returncode}), см. {log_path}"
+            return True, "ok"
+        except Exception as e:
+            return False, str(e)
+
+    if action == "stop":
+        return _stop()
+    if action == "start":
+        return _start()
+    ok_s, msg_s = _stop()
+    if not ok_s:
+        return False, f"stop: {msg_s}"
+    ok_a, msg_a = _start()
+    if not ok_a:
+        return False, f"start: {msg_a}"
+    return True, "ok"
+
+
+def client_service_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
+    """Единая точка start|stop|restart локального anet-client (systemd или process)."""
+    runtime = normalize_client_runtime(cfg.get("client_runtime"))
+    if runtime == "process":
+        return process_client_action(cfg, action, timeout_sec=timeout_sec)
+    svc = (cfg.get("anet_service_name") or "anet-client").strip()
+    return systemctl_action(svc, action, timeout_sec=timeout_sec)
+
+
+def restart_anet_client(cfg_or_service: dict | str, service_name: str | None = None) -> tuple[bool, str]:
+    """
+    Перезапуск anet-client.
+    Предпочтительно: restart_anet_client(cfg).
+    Совместимость: restart_anet_client(\"anet-client\") → только systemd.
+    """
+    if isinstance(cfg_or_service, dict):
+        return client_service_action(cfg_or_service, "restart", timeout_sec=30.0)
+    svc = service_name or str(cfg_or_service)
+    return systemctl_action(svc, "restart", timeout_sec=30.0)
 
 
 def local_anet_client_install_report(cfg: dict) -> dict:

@@ -16,8 +16,9 @@ from urllib.parse import quote
 
 import httpx
 
-from checker import systemctl_action
-from remote_ssh import run_remote_command, sftp_put_file, systemd_remote_action
+from checker import client_service_action
+from remote_ssh import run_remote_command, sftp_put_file
+from server_runtime import remote_server_action
 from updates import invalidate_github_release_cache, normalize_tag
 
 log = logging.getLogger("anet-switcher.updates_apply")
@@ -147,6 +148,23 @@ def start_apply_in_thread(
                     sftp_transferred=None,
                     sftp_total=None,
                 )
+                try:
+                    from events import emit as emit_event
+
+                    emit_event(
+                        "apply",
+                        ok,
+                        {
+                            "target": target,
+                            "version": version,
+                            "tag": result.get("tag"),
+                            "error": result.get("error"),
+                            "background": True,
+                        },
+                        cfg=cfg,
+                    )
+                except Exception as ev_e:
+                    log.warning("emit apply: %s", ev_e)
             except Exception as e:
                 log.exception("фоновое обновление: %s", e)
                 _apply_status_update(
@@ -161,6 +179,22 @@ def start_apply_in_thread(
                     sftp_transferred=None,
                     sftp_total=None,
                 )
+                try:
+                    from events import emit as emit_event
+
+                    emit_event(
+                        "apply",
+                        False,
+                        {
+                            "target": target,
+                            "version": version,
+                            "error": str(e),
+                            "background": True,
+                        },
+                        cfg=cfg,
+                    )
+                except Exception as ev_e:
+                    log.warning("emit apply: %s", ev_e)
         finally:
             release_apply_slot()
 
@@ -299,9 +333,9 @@ def apply_client(
     stopped = False
     try:
         _pc(phase="client_stop", message=f"Остановка {svc}")
-        ok, msg = systemctl_action(svc, "stop", timeout_sec=90.0)
+        ok, msg = client_service_action(cfg, "stop", timeout_sec=90.0)
         if not ok:
-            return {"ok": False, "error": f"systemctl stop: {msg}"}
+            return {"ok": False, "error": f"client stop: {msg}"}
         stopped = True
 
         with tempfile.TemporaryDirectory(prefix="anet-switcher-") as td:
@@ -323,9 +357,9 @@ def apply_client(
         return {"ok": False, "error": str(e)}
     finally:
         if stopped:
-            ok_s, msg_s = systemctl_action(svc, "start", timeout_sec=90.0)
+            ok_s, msg_s = client_service_action(cfg, "start", timeout_sec=90.0)
             if not ok_s:
-                log.error("systemctl start после обновления клиента: %s", msg_s)
+                log.error("client start после обновления клиента: %s", msg_s)
 
 
 def install_local_client_from_release_for_bootstrap(
@@ -353,9 +387,9 @@ def install_local_client_from_release_for_bootstrap(
     bin_path = install_dir / bin_name
 
     try:
-        ok_stop, msg_stop = systemctl_action(svc, "stop", timeout_sec=90.0)
+        ok_stop, msg_stop = client_service_action(cfg, "stop", timeout_sec=90.0)
         if not ok_stop:
-            log.info("bootstrap client: systemctl stop пропущен или неуспешен: %s", msg_stop)
+            log.info("bootstrap client: stop пропущен или неуспешен: %s", msg_stop)
 
         install_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="anet-switcher-bootstrap-client-") as td:
@@ -373,9 +407,9 @@ def install_local_client_from_release_for_bootstrap(
         log.exception("install_local_client_from_release_for_bootstrap: %s", e)
         return {"ok": False, "error": str(e)}
     finally:
-        ok_s, msg_s = systemctl_action(svc, "start", timeout_sec=90.0)
+        ok_s, msg_s = client_service_action(cfg, "start", timeout_sec=90.0)
         if not ok_s:
-            log.warning("bootstrap client: systemctl start после установки: %s", msg_s)
+            log.warning("bootstrap client: start после установки: %s", msg_s)
 
 
 def apply_server_host(
@@ -403,8 +437,10 @@ def apply_server_host(
     remote_new = f"{install_dir}/{bin_name}.new"
     stopped = False
     try:
-        _ps(phase="server_stop", message=f"{host}: systemctl stop {svc}", current_host=host)
-        code, out, err = systemd_remote_action(host, ssh_port, user, key_path, svc, "stop", tmo)
+        _ps(phase="server_stop", message=f"{host}: stop anet-server", current_host=host)
+        code, out, err = remote_server_action(
+            cfg, host, "stop", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+        )
         if code != 0:
             return {"host": host, "ok": False, "error": (err or out or f"stop exit {code}").strip()}
         stopped = True
@@ -477,7 +513,9 @@ def apply_server_host(
         return {"host": host, "ok": False, "error": str(e)}
     finally:
         if stopped:
-            code, _, err = systemd_remote_action(host, ssh_port, user, key_path, svc, "start", tmo)
+            code, _, err = remote_server_action(
+                cfg, host, "start", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+            )
             if code != 0:
                 log.error("SSH start %s после apply: %s", host, err)
 

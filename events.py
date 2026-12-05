@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""События свитчера: кольцо в памяти + опциональные HTTP webhooks."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from typing import Any
+
+log = logging.getLogger("anet-switcher.events")
+
+_lock = threading.Lock()
+_ring: deque[dict[str, Any]] = deque(maxlen=100)
+_history_max = 100
+
+FAILOVER_POLICIES = frozenset({"egress_first", "switcher_full", "client_native"})
+
+
+def normalize_failover_policy(raw: str | None) -> str:
+    p = (raw or "egress_first").strip().lower()
+    if p not in FAILOVER_POLICIES:
+        return "egress_first"
+    return p
+
+
+def configure_event_history(max_n: int) -> None:
+    """Пересоздать кольцо при смене event_history_max (вызывать редко; при emit тоже сверяем)."""
+    global _ring, _history_max
+    n = max(0, int(max_n))
+    with _lock:
+        if n == _history_max and (n == 0 or _ring.maxlen == n):
+            return
+        prev = list(_ring)
+        _history_max = n
+        if n <= 0:
+            _ring = deque(maxlen=0)
+        else:
+            _ring = deque(prev[-n:], maxlen=n)
+
+
+def _ensure_ring_capacity(cfg: dict | None) -> None:
+    if not cfg:
+        return
+    want = max(0, int(cfg.get("event_history_max") if cfg.get("event_history_max") is not None else 100))
+    with _lock:
+        cur = 0 if _ring.maxlen is None else int(_ring.maxlen)
+    if want != cur or want != _history_max:
+        configure_event_history(want)
+
+
+def list_events(limit: int | None = None) -> list[dict[str, Any]]:
+    with _lock:
+        items = list(_ring)
+    items.reverse()  # новые сверху
+    if limit is not None and limit >= 0:
+        items = items[:limit]
+    return items
+
+
+def history_max() -> int:
+    with _lock:
+        return _history_max
+
+
+def emit(kind: str, ok: bool, detail: dict[str, Any] | None = None, *, cfg: dict | None = None) -> dict[str, Any]:
+    """
+    Записать событие в кольцо и асинхронно дернуть webhooks (если заданы в cfg).
+    detail не должен содержать секреты (пароли, ключи, токены).
+    """
+    _ensure_ring_capacity(cfg)
+    ev = {
+        "at": time.time(),
+        "kind": (kind or "unknown").strip() or "unknown",
+        "ok": bool(ok),
+        "detail": dict(detail or {}),
+    }
+    with _lock:
+        if _history_max > 0:
+            _ring.append(ev)
+    urls: list[str] = []
+    timeout = 5.0
+    if cfg:
+        urls = [str(u).strip() for u in (cfg.get("event_webhook_urls") or []) if u and str(u).strip()]
+        try:
+            timeout = float(cfg.get("event_webhook_timeout_sec") or 5.0)
+        except (TypeError, ValueError):
+            timeout = 5.0
+        timeout = max(0.5, min(timeout, 60.0))
+    if urls:
+        threading.Thread(
+            target=_post_webhooks,
+            args=(list(urls), dict(ev), timeout),
+            daemon=True,
+            name="anet-switcher-webhooks",
+        ).start()
+    return ev
+
+
+def _post_webhooks(urls: list[str], payload: dict[str, Any], timeout: float) -> None:
+    try:
+        import httpx
+    except ImportError:
+        log.warning("webhooks: нет httpx")
+        return
+    for url in urls:
+        try:
+            r = httpx.post(url, json=payload, timeout=timeout)
+            if r.status_code >= 400:
+                log.warning("webhook %s → HTTP %s", url, r.status_code)
+        except Exception as e:
+            log.warning("webhook %s: %s", url, e)
+
+
+def need_switch_for_policy(
+    policy: str,
+    *,
+    anet_ok: bool,
+    egress_ok: bool,
+    egress_matches: bool,
+) -> bool:
+    """Критерий need_switch по failover_policy (без побочных эффектов)."""
+    p = normalize_failover_policy(policy)
+    if p == "switcher_full":
+        return (not anet_ok) or (not egress_matches)
+    # egress_first и client_native — одинаковый критерий
+    if egress_matches:
+        return False
+    if not egress_ok:
+        return not anet_ok
+    return True
+
+
+def changes_client_endpoint(policy: str) -> bool:
+    """False для client_native — только restart без правки client.toml."""
+    return normalize_failover_policy(policy) != "client_native"

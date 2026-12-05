@@ -1,0 +1,18 @@
+# Compose для anet-server на удалённой ноде (бинарь с хоста + config).
+# Раскладка на ноде:
+#   {install_dir}/anet-server          — бинарник
+#   {install_dir}/config/server.toml   — конфиг (+ ключи)
+#   {install_dir}/compose/compose.yml  — этот файл
+#
+# Обновление: SFTP бинарника → docker compose restart (без rebuild).
+
+services:
+  anet-server:
+    image: debian:bookworm-slim
+    container_name: anet-server
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ../config:/etc/anet-server:ro
+      - ../anet-server:/usr/local/bin/anet-server:ro
+    command: ["/usr/local/bin/anet-server", "--config", "/etc/anet-server/server.toml"]

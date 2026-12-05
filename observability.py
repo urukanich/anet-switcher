@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from checker import (
+    canonical_server_endpoint,
     check_anet_reachable,
     check_ssh_banner,
     get_server_ip,
@@ -100,8 +101,10 @@ def collect_servers_status(
     k = keys or {}
 
     def _probe_one(address: str) -> dict[str, Any]:
-        address = (address or "").strip()
-        host, anet_port = parse_address(address)
+        raw = (address or "").strip()
+        # API: поле server всегда host:port (DSN в switcher.toml тоже принимается)
+        endpoint = canonical_server_endpoint(raw) or raw
+        host, anet_port = parse_address(endpoint)
 
         t0 = time.perf_counter()
         anet_ok, anet_msg = check_anet_reachable(host, anet_port, keys) if keys else (False, "нет ключей")
@@ -114,7 +117,7 @@ def collect_servers_status(
         ssh_ms = int((time.perf_counter() - t0) * 1000)
 
         row: dict[str, Any] = {
-            "server": address,
+            "server": endpoint,
             "anet": {"ok": anet_ok, "message": anet_msg, "ms": anet_ms},
             "ssh": {"ok": ssh_ok, "message": ssh_msg, "ms": ssh_ms},
         }

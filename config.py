@@ -45,7 +45,23 @@ def load_config() -> dict:
     raw: dict = {
         "client_toml_path": os.environ.get("ANET_CLIENT_TOML", "/opt/anet-client/client.toml"),
         "anet_service_name": os.environ.get("ANET_SERVICE_NAME", "anet-client"),
-        "servers": [],  # list of "host:port"
+        "client_runtime": (
+            os.environ.get("ANET_CLIENT_RUNTIME", "systemd").strip().lower() or "systemd"
+        ),
+        "anet_client_pid_file": os.environ.get("ANET_CLIENT_PID_FILE", "/var/run/anet-client.pid").strip(),
+        "server_runtime": (
+            os.environ.get("ANET_SERVER_RUNTIME", "systemd").strip().lower() or "systemd"
+        ),
+        "anet_server_compose_dir": (
+            os.environ.get("ANET_SERVER_COMPOSE_DIR", "").strip()
+            or ""
+        ),
+        "anet_server_docker_project": os.environ.get("ANET_SERVER_DOCKER_PROJECT", "anet-server").strip()
+        or "anet-server",
+        "servers": [],  # list of "host:port" или "quic://host:port" (API всё равно host:port)
+        "client_toml_dsn_scheme": (
+            os.environ.get("ANET_CLIENT_DSN_SCHEME", "quic").strip() or "quic"
+        ),
         "check_interval_sec": int(os.environ.get("ANET_SWITCHER_INTERVAL", "60")),
         "egress_check_url": os.environ.get("ANET_EGRESS_URL", "https://api.ipify.org"),
         "egress_check_timeout_sec": int(os.environ.get("ANET_EGRESS_TIMEOUT", "10")),
@@ -97,6 +113,12 @@ def load_config() -> dict:
         "observability_bandwidth_probe_megabytes": 4,
         "observability_bandwidth_ssh_timeout_sec": 120.0,
         "api_post_rate_limit_per_minute": int(os.environ.get("ANET_POST_RATE_LIMIT", "0")),
+        "failover_policy": (
+            os.environ.get("ANET_FAILOVER_POLICY", "egress_first").strip().lower() or "egress_first"
+        ),
+        "event_webhook_urls": [],
+        "event_webhook_timeout_sec": float(os.environ.get("ANET_EVENT_WEBHOOK_TIMEOUT", "5")),
+        "event_history_max": int(os.environ.get("ANET_EVENT_HISTORY_MAX", "100")),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -125,8 +147,20 @@ def load_config() -> dict:
         raw["client_toml_path"] = str(data["client_toml_path"]).strip()
     if "anet_service_name" in data:
         raw["anet_service_name"] = str(data["anet_service_name"]).strip()
+    if "client_runtime" in data and str(data["client_runtime"]).strip():
+        raw["client_runtime"] = str(data["client_runtime"]).strip().lower()
+    if "anet_client_pid_file" in data and str(data["anet_client_pid_file"]).strip():
+        raw["anet_client_pid_file"] = str(data["anet_client_pid_file"]).strip()
+    if "server_runtime" in data and str(data["server_runtime"]).strip():
+        raw["server_runtime"] = str(data["server_runtime"]).strip().lower()
+    if "anet_server_compose_dir" in data and data["anet_server_compose_dir"] is not None:
+        raw["anet_server_compose_dir"] = str(data["anet_server_compose_dir"]).strip()
+    if "anet_server_docker_project" in data and str(data["anet_server_docker_project"]).strip():
+        raw["anet_server_docker_project"] = str(data["anet_server_docker_project"]).strip()
     if "servers" in data:
         raw["servers"] = [str(s).strip() for s in data["servers"] if s]
+    if "client_toml_dsn_scheme" in data and str(data["client_toml_dsn_scheme"]).strip():
+        raw["client_toml_dsn_scheme"] = str(data["client_toml_dsn_scheme"]).strip().lower()
     if "check_interval_sec" in data:
         raw["check_interval_sec"] = int(data["check_interval_sec"])
     if "egress_check_url" in data:
@@ -246,6 +280,37 @@ def load_config() -> dict:
         raw["observability_bandwidth_ssh_timeout_sec"] = float(data["observability_bandwidth_ssh_timeout_sec"])
     if "api_post_rate_limit_per_minute" in data:
         raw["api_post_rate_limit_per_minute"] = int(data["api_post_rate_limit_per_minute"])
+    if "failover_policy" in data and str(data["failover_policy"]).strip():
+        raw["failover_policy"] = str(data["failover_policy"]).strip().lower()
+    if "event_webhook_urls" in data and data["event_webhook_urls"] is not None:
+        raw["event_webhook_urls"] = [
+            str(u).strip() for u in data["event_webhook_urls"] if u and str(u).strip()
+        ]
+    if "event_webhook_timeout_sec" in data:
+        raw["event_webhook_timeout_sec"] = float(data["event_webhook_timeout_sec"])
+    if "event_history_max" in data:
+        raw["event_history_max"] = int(data["event_history_max"])
+
+    # Нормализация failover_policy
+    fp = (raw.get("failover_policy") or "egress_first").strip().lower()
+    if fp not in ("egress_first", "switcher_full", "client_native"):
+        fp = "egress_first"
+    raw["failover_policy"] = fp
+
+    cr = (raw.get("client_runtime") or "systemd").strip().lower()
+    if cr not in ("systemd", "process"):
+        cr = "systemd"
+    raw["client_runtime"] = cr
+
+    sr = (raw.get("server_runtime") or "systemd").strip().lower()
+    if sr not in ("systemd", "docker"):
+        sr = "systemd"
+    raw["server_runtime"] = sr
+
+    if not (raw.get("anet_server_compose_dir") or "").strip():
+        raw["anet_server_compose_dir"] = str(
+            Path(raw.get("anet_server_install_dir") or "/root/server") / "compose"
+        )
 
     if not (raw.get("anet_server_config_db") or "").strip():
         sp = (raw.get("state_persistence_path") or "").strip()

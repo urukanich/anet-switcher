@@ -98,6 +98,20 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             "INSERT OR REPLACE INTO server_config_meta (key, value) VALUES (?, ?)",
             ("schema_version", "2"),
         )
+    if v < 3:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS host_runtime (
+                host TEXT NOT NULL PRIMARY KEY,
+                runtime TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO server_config_meta (key, value) VALUES (?, ?)",
+            ("schema_version", "3"),
+        )
 
 
 @contextmanager
@@ -488,3 +502,47 @@ def list_audit_log(cfg: dict, limit: int = 100) -> dict[str, Any]:
     except Exception as e:
         log.warning("list_audit_log: %s", e)
         return {"ok": False, "error": str(e), "entries": []}
+
+
+def get_host_runtime(cfg: dict, host: str) -> str | None:
+    h = (host or "").strip()
+    if not h:
+        return None
+    try:
+        with connect(cfg) as conn:
+            row = conn.execute("SELECT runtime FROM host_runtime WHERE host = ?", (h,)).fetchone()
+            if not row:
+                return None
+            return str(row["runtime"] or "").strip() or None
+    except Exception as e:
+        log.debug("get_host_runtime: %s", e)
+        return None
+
+
+def set_host_runtime(cfg: dict, host: str, runtime: str) -> dict[str, Any]:
+    h = (host or "").strip()
+    rt = (runtime or "").strip().lower()
+    if not h:
+        return {"ok": False, "error": "пустой host"}
+    if rt not in ("systemd", "docker"):
+        return {"ok": False, "error": "runtime: systemd|docker"}
+    try:
+        with connect(cfg) as conn:
+            conn.execute(
+                "INSERT INTO host_runtime (host, runtime, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(host) DO UPDATE SET runtime = excluded.runtime, updated_at = excluded.updated_at",
+                (h, rt, time.time()),
+            )
+        return {"ok": True, "host": h, "runtime": rt}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def list_host_runtimes(cfg: dict) -> list[dict[str, Any]]:
+    try:
+        with connect(cfg) as conn:
+            cur = conn.execute("SELECT host, runtime, updated_at FROM host_runtime ORDER BY host")
+            return [dict(r) for r in cur.fetchall()]
+    except Exception as e:
+        log.debug("list_host_runtimes: %s", e)
+        return []

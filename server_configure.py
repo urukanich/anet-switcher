@@ -13,7 +13,8 @@ from typing import Any
 import server_config_db as db
 from anet_client_placeholders import ANET_UPSTREAM_CLIENT_TOML_REF
 from anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF, build_server_toml_placeholder_map
-from remote_ssh import run_remote_command, sftp_put_file, systemd_remote_action
+from remote_ssh import run_remote_command, sftp_put_file
+from server_runtime import remote_server_action
 from server_bootstrap import render_placeholders
 
 log = logging.getLogger("anet-switcher.configure")
@@ -473,7 +474,9 @@ def run_configure(
             continue
 
         if restart:
-            code, out, err = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", tmo)
+            code, out, err = remote_server_action(
+                cfg, host, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+            )
             if code != 0:
                 rb_cmd = f"if [ -f {prev_q} ]; then cp -a {prev_q} {rt_q}; else false; fi"
                 rc_rb, _o_rb, e_rb = run_remote_command(host, ssh_port, user, key_path, rb_cmd, tmo)
@@ -481,7 +484,9 @@ def run_configure(
                 rc2: int | None = None
                 e2 = ""
                 if rolled:
-                    rc2, _o2, e2 = systemd_remote_action(host, ssh_port, user, key_path, svc, "restart", tmo)
+                    rc2, _o2, e2 = remote_server_action(
+                        cfg, host, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+                    )
                 results.append(
                     {
                         "host": host,
@@ -577,6 +582,8 @@ def apply_client_template(
         _audit_apply(o)
         return o
     if dry_run:
+        from checker import analyze_client_toml_text
+
         preview = text if len(text) <= 6000 else text[:6000] + "\n… [обрезано]"
         o = {
             "ok": True,
@@ -585,6 +592,7 @@ def apply_client_template(
             "client_toml_path": str(ct_path),
             "rendered_preview": preview,
             "rendered_bytes": len(text.encode("utf-8")),
+            "client_toml_format": analyze_client_toml_text(text),
         }
         _audit_apply(o)
         return o
@@ -596,19 +604,42 @@ def apply_client_template(
         o = {"ok": False, "error": str(e), "client_toml_path": str(ct_path), "template_name": name}
         _audit_apply(o)
         return o
+
+    from checker import (
+        analyze_client_toml_text,
+        ensure_client_toml_servers,
+        read_client_toml,
+        restart_anet_client,
+    )
+
+    # Legacy-шаблоны без [[servers]]: дописать из switcher.toml (не ломая тело шаблона в БД)
+    fmt = analyze_client_toml_text(text)
+    cur, _ = read_client_toml(ct_path)
+    ens = ensure_client_toml_servers(
+        ct_path,
+        list(cfg.get("servers") or []),
+        active=cur,
+        dsn_scheme=(cfg.get("client_toml_dsn_scheme") or "quic"),
+    )
+    if ens.get("changed"):
+        try:
+            fmt = analyze_client_toml_text(ct_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+
     if not restart:
         o = {
             "ok": True,
             "template_name": name,
             "client_toml_path": str(ct_path),
             "restarted": False,
+            "client_toml_format": fmt,
+            "servers_ensured": ens,
         }
         _audit_apply(o)
         return o
-    from checker import restart_anet_client
 
-    svc = (cfg.get("anet_service_name") or "anet-client").strip()
-    ok, msg = restart_anet_client(svc)
+    ok, msg = restart_anet_client(cfg)
     if not ok:
         o = {
             "ok": False,
@@ -616,6 +647,8 @@ def apply_client_template(
             "client_toml_path": str(ct_path),
             "template_name": name,
             "restarted": False,
+            "client_toml_format": fmt,
+            "servers_ensured": ens,
         }
         _audit_apply(o)
         return o
@@ -625,6 +658,8 @@ def apply_client_template(
         "client_toml_path": str(ct_path),
         "restarted": True,
         "restart_message": msg,
+        "client_toml_format": fmt,
+        "servers_ensured": ens,
     }
     _audit_apply(o)
     return o

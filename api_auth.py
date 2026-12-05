@@ -14,7 +14,7 @@ log = logging.getLogger("anet-switcher.api_auth")
 
 # Без авторизации: корень, health, OpenAPI/Swagger (пробы и документация на localhost)
 _DEFAULT_PUBLIC_EXACT = frozenset({"/", "/health", "/openapi.json"})
-_DEFAULT_PUBLIC_PREFIXES = ("/docs", "/redoc")
+_DEFAULT_PUBLIC_PREFIXES = ("/docs", "/redoc", "/ui")
 
 
 def _path_is_public(path: str, cfg: dict) -> bool:

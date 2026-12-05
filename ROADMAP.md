@@ -6,6 +6,9 @@
 |--|--|
 | **Платформа** | Ubuntu Server, **systemd**, один процесс **uvicorn** (`--workers 1`) — см. **docs/manual.md**. |
 | **Установка** | **`scripts/install-ubuntu.sh`** — см. **README** и **docs/manual.md**. |
+| **ANet ≥0.7** | Сделано: `[[servers]]`/`dsn`, frag-handshake, автодописывание блоков, API `host:port`. См. **docs/manual.md** → «ANet ≥0.7». |
+| **События / failover** | Сделано: webhooks + кольцо + **GET /events**; **`failover_policy`**. См. **docs/manual.md**. |
+| **Docker / UI** | Сделано: fat-container (`Dockerfile`, `docker-compose.yml`, `client_runtime=process`); remote **`server_runtime`** + migrate; кабинет **`/ui/`**. |
 
 ---
 
@@ -13,10 +16,7 @@
 
 Задачи, которые напрямую расширяют сценарии эксплуатации.
 
-| # | Тема | Кратко |
-|---|------|--------|
-| 1.1 | **Клиент не на свитчере** | Массовая или точечная выкладка **`client.toml`** по SSH (хосты из **`servers`** или явный список в API). |
-| 1.2 | **События** | **Webhooks** или очередь: переключение сервера, завершение **apply** / **configure** / bootstrap и т.п. |
+*(Пункты 1.2 события и 1.3 dual-failover — реализованы; см. шапку таблицы выше и **docs/manual.md**.)*
 
 ---
 
@@ -41,9 +41,8 @@
 | # | Тема | Кратко |
 |---|------|--------|
 | 4.1 | **deb** | Пакет под Ubuntu: unit, пути, зависимости. |
-| 4.2 | **Container** | Образ (Docker/OCI) с теми же инвариантами: один процесс, конфиг смонтирован снаружи. |
 
-*Скрипт установки без пакета — уже есть (**`scripts/install-ubuntu.sh`**).*
+*Container (4.2) — сделано: **`Dockerfile`** / **`docker-compose.yml`**, удалённый Docker и **`/ui/`**. Скрипт установки без пакета — **`scripts/install-ubuntu.sh`**.*
 
 ---
 
