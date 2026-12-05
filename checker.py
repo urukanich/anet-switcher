@@ -874,6 +874,33 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _pid_looks_like_client(pid: int, binary: Path) -> bool:
+    """
+    Перед SIGTERM/SIGKILL убедиться, что PID похож на anet-client.
+    PID 1 и «чужие» процессы не трогаем. Без /proc (macOS) — только запрет PID≤1.
+    """
+    if pid <= 1:
+        return False
+    bin_name = binary.name
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+        text = cmdline.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+        if bin_name and bin_name in text:
+            return True
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+            if bin_name and bin_name in exe:
+                return True
+        except OSError:
+            pass
+        return False
+    except FileNotFoundError:
+        # нет /proc — не блокируем (dev/macOS), но PID 1 уже отсеян
+        return True
+    except OSError:
+        return False
+
+
 def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> tuple[bool, str]:
     """
     Локально без systemd: управление anet-client по PID-файлу (режим Docker / client_runtime=process).
@@ -895,6 +922,12 @@ def process_client_action(cfg: dict, action: str, timeout_sec: float = 60.0) -> 
             except OSError:
                 pass
             return True, "already stopped"
+        if not _pid_looks_like_client(pid, binary):
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False, f"pidfile {pid_file}: PID {pid} не похож на {binary.name} — сигнал не отправлен"
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError as e:

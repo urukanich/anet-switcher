@@ -15,10 +15,21 @@ _post_times: dict[str, deque[float]] = {}
 _WINDOW_SEC = 60.0
 
 
-def _client_key(request: Request) -> str:
-    xf = (request.headers.get("x-forwarded-for") or "").strip()
-    if xf:
-        return xf.split(",")[0].strip() or "unknown"
+def _as_bool(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _client_key(request: Request, cfg: dict) -> str:
+    # X-Forwarded-For только если явно доверяем прокси (иначе спуф / выжигание чужой квоты).
+    # LAN без прокси: берём request.client.host — доступность из локальной сети не меняется.
+    if _as_bool(cfg.get("api_trust_x_forwarded_for")):
+        xf = (request.headers.get("x-forwarded-for") or "").strip()
+        if xf:
+            return xf.split(",")[0].strip() or "unknown"
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -33,7 +44,7 @@ def check_post_rate_limit(request: Request, cfg: dict) -> JSONResponse | None:
         return None
 
     now = time.time()
-    key = _client_key(request)
+    key = _client_key(request, cfg)
     with _lock:
         dq = _post_times.setdefault(key, deque())
         while dq and dq[0] < now - _WINDOW_SEC:

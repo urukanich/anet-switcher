@@ -14,7 +14,7 @@ import server_config_db as db
 from anet_client_placeholders import ANET_UPSTREAM_CLIENT_TOML_REF
 from anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF, build_server_toml_placeholder_map
 from remote_ssh import run_remote_command, sftp_put_file
-from server_runtime import remote_server_action
+from server_runtime import host_server_runtime, remote_server_action, sync_docker_server_toml_cmd
 from server_bootstrap import render_placeholders
 
 log = logging.getLogger("anet-switcher.configure")
@@ -32,6 +32,25 @@ def _validate_rendered_server_toml(text: str) -> None:
         tomllib.loads(text)
     except Exception as e:
         raise ValueError(f"невалидный TOML после подстановок плейсхолдеров: {e}") from e
+
+
+def _sanitize_audit_results(results: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Не класть rendered_preview (PEM/токены) в SQLite audit — только метаданные."""
+    if results is None:
+        return None
+    out: list[dict[str, Any]] = []
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        rr = dict(r)
+        if "rendered_preview" in rr:
+            prev = str(rr.get("rendered_preview") or "")
+            rr["rendered_preview_omitted"] = True
+            if rr.get("rendered_bytes") is None:
+                rr["rendered_bytes"] = len(prev.encode("utf-8"))
+            rr.pop("rendered_preview", None)
+        out.append(rr)
+    return out
 
 
 def _audit_configure(
@@ -62,7 +81,7 @@ def _audit_configure(
                 "host_group": (host_group or "").strip() or None,
                 "host_groups_any": host_groups_any,
                 "target_hosts": target_hosts,
-                "results": results,
+                "results": _sanitize_audit_results(results),
                 "error": error,
                 "error_code": error_code,
             },
@@ -473,12 +492,33 @@ def run_configure(
             overall = False
             continue
 
+        # Docker: compose монтирует config/server.toml — зеркалируем после записи legacy-пути
+        docker_synced = False
+        if host_server_runtime(cfg, host) == "docker":
+            sync_cmd = sync_docker_server_toml_cmd(cfg, remote_toml)
+            sc, sout, serr = run_remote_command(host, ssh_port, user, key_path, sync_cmd, tmo)
+            if sc != 0:
+                results.append(
+                    {
+                        "host": host,
+                        "ok": False,
+                        "error": (serr or sout or f"sync docker server.toml exit {sc}").strip(),
+                        "server_toml_written": remote_toml,
+                        "phase": "sync_docker_config",
+                    }
+                )
+                overall = False
+                continue
+            docker_synced = True
+
         if restart:
             code, out, err = remote_server_action(
                 cfg, host, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
             )
             if code != 0:
                 rb_cmd = f"if [ -f {prev_q} ]; then cp -a {prev_q} {rt_q}; else false; fi"
+                if docker_synced:
+                    rb_cmd += f" && {sync_docker_server_toml_cmd(cfg, remote_toml)}"
                 rc_rb, _o_rb, e_rb = run_remote_command(host, ssh_port, user, key_path, rb_cmd, tmo)
                 rolled = rc_rb == 0
                 rc2: int | None = None
@@ -493,6 +533,7 @@ def run_configure(
                         "ok": False,
                         "error": (err or out or f"restart exit {code}").strip(),
                         "server_toml_written": remote_toml,
+                        "docker_config_synced": docker_synced,
                         "rolled_back_file": rolled,
                         "rollback_message": (e_rb or "").strip() if not rolled else None,
                         "restart_after_rollback_exit_code": rc2,
@@ -502,7 +543,15 @@ def run_configure(
                 overall = False
                 continue
 
-        results.append({"host": host, "ok": True, "server_toml": remote_toml, "restarted": restart})
+        results.append(
+            {
+                "host": host,
+                "ok": True,
+                "server_toml": remote_toml,
+                "docker_config_synced": docker_synced,
+                "restarted": restart,
+            }
+        )
 
     _audit_configure(
         cfg,

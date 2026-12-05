@@ -103,8 +103,15 @@ def migrate_one_host(cfg: dict, host: str, *, dry_run: bool = False) -> dict[str
         code, out, err = run_remote_command(
             h, ssh_port, user, key_path, f"systemctl stop {shlex.quote(svc)}", tmo
         )
-        stopped_unit = True
         step("stop_systemd", ok=code == 0, exit_code=code, stderr=(err or "")[:300])
+        if code != 0:
+            return {
+                "host": h,
+                "ok": False,
+                "error": (err or out or f"systemctl stop exit {code}").strip(),
+                "steps": steps,
+            }
+        stopped_unit = True
 
         prep = (
             f"mkdir -p {shlex.quote(cdir)} {shlex.quote(cfg_dir)} "
@@ -141,8 +148,12 @@ def migrate_one_host(cfg: dict, host: str, *, dry_run: bool = False) -> dict[str
         code, out, err = run_remote_command(h, ssh_port, user, key_path, dis, tmo)
         step("disable_unit", ok=True, exit_code=code)
 
-        set_host_runtime(cfg, h, "docker")
-        step("set_runtime", runtime="docker")
+        rt_set = set_host_runtime(cfg, h, "docker")
+        step("set_runtime", runtime="docker", ok=bool(rt_set.get("ok")), error=rt_set.get("error"))
+        if not rt_set.get("ok"):
+            raise RuntimeError(
+                f"compose поднят, но host_runtime не записан: {rt_set.get('error') or 'set_host_runtime failed'}"
+            )
 
         return {
             "host": h,

@@ -113,6 +113,8 @@ def load_config() -> dict:
         "observability_bandwidth_probe_megabytes": 4,
         "observability_bandwidth_ssh_timeout_sec": 120.0,
         "api_post_rate_limit_per_minute": int(os.environ.get("ANET_POST_RATE_LIMIT", "0")),
+        "api_trust_x_forwarded_for": os.environ.get("ANET_TRUST_X_FORWARDED_FOR", "").lower()
+        in ("1", "true", "yes"),
         "failover_policy": (
             os.environ.get("ANET_FAILOVER_POLICY", "egress_first").strip().lower() or "egress_first"
         ),
@@ -280,6 +282,8 @@ def load_config() -> dict:
         raw["observability_bandwidth_ssh_timeout_sec"] = float(data["observability_bandwidth_ssh_timeout_sec"])
     if "api_post_rate_limit_per_minute" in data:
         raw["api_post_rate_limit_per_minute"] = int(data["api_post_rate_limit_per_minute"])
+    if "api_trust_x_forwarded_for" in data:
+        raw["api_trust_x_forwarded_for"] = _as_bool(data["api_trust_x_forwarded_for"])
     if "failover_policy" in data and str(data["failover_policy"]).strip():
         raw["failover_policy"] = str(data["failover_policy"]).strip().lower()
     if "event_webhook_urls" in data and data["event_webhook_urls"] is not None:

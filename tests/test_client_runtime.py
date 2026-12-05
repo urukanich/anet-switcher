@@ -35,6 +35,7 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
             return None
 
     monkeypatch.setattr("checker.subprocess.Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setattr("checker._pid_looks_like_client", lambda pid, binary: pid > 1)
     alive = {"4242": True}
 
     def fake_kill(pid, sig=0):

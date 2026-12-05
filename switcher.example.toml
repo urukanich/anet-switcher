@@ -131,6 +131,8 @@ github_download_timeout_sec = 300
 
 # Лимит POST в минуту на IP (скользящее окно 60 с); 0 = выкл. Переменная окружения: ANET_POST_RATE_LIMIT
 # api_post_rate_limit_per_minute = 0
+# Доверять X-Forwarded-For только за своим reverse proxy (иначе спуф). Env: ANET_TRUST_X_FORWARDED_FOR
+# api_trust_x_forwarded_for = false
 
 # --- Runtime локального anet-client ---
 # systemd (default на хосте) | process (Docker fat-container / без systemd).

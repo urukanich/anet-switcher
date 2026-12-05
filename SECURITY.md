@@ -10,5 +10,7 @@ We do not guarantee SLA for triage; critical fixes will be addressed as capacity
 **Operational reminders**
 
 - Do not expose the HTTP API to untrusted networks without **`api_auth_enabled`** and/or a reverse proxy with TLS and access control.
-- **`POST /updates/apply`**, **`POST /servers/bootstrap`**, **`POST /servers/configure`** and similar endpoints are high-impact; restrict by network and authentication.
+- Docker Compose по умолчанию слушает **`0.0.0.0`** (доступ из LAN). Для доверенной домашней/офисной сети это ок; иначе задайте **`ANET_API_AUTH=1`** и **`ANET_API_BEARER_TOKEN`**.
+- Behind a reverse proxy, set **`api_trust_x_forwarded_for = true`** only if the proxy strips/forges `X-Forwarded-For` correctly (default: ignore the header — protects rate-limit spoofing).
+- **`POST /updates/apply`**, **`POST /servers/bootstrap`**, **`POST /servers/configure`**, **`POST /servers/migrate-to-docker`** are high-impact; restrict by network and authentication.
 - The SQLite config database and `switcher.toml` / `client.toml` contain sensitive material — exclude them from backups that are publicly readable.

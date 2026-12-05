@@ -18,5 +18,16 @@ fi
 API_HOST="${ANET_SWITCHER_API_HOST:-0.0.0.0}"
 API_PORT="${ANET_SWITCHER_API_PORT:-8765}"
 
+# LAN-доступ (0.0.0.0) сохраняем; без api_auth — предупреждение (обратная совместимость).
+AUTH="${ANET_API_AUTH:-0}"
+if [[ "$API_HOST" != "127.0.0.1" && "$API_HOST" != "localhost" ]]; then
+  case "${AUTH,,}" in
+    1|true|yes|on) ;;
+    *)
+      echo "warn: API слушает ${API_HOST}:${API_PORT} без ANET_API_AUTH — включите api_auth для недоверенной сети (LAN ok для доверенной)" >&2
+      ;;
+  esac
+fi
+
 cd /opt/anet-switcher
 exec python -m uvicorn main:app --host "$API_HOST" --port "$API_PORT" --workers 1

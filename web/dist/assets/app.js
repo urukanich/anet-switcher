@@ -1,6 +1,17 @@
 const TOKEN_KEY = "anet_switcher_token";
 const BASIC_KEY = "anet_switcher_basic";
 
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+
 function getAuth() {
   return {
     token: sessionStorage.getItem(TOKEN_KEY) || "",
@@ -105,7 +116,7 @@ function loginView() {
       render();
     } catch (ex) {
       clearAuth();
-      errBox.innerHTML = `<div class="flash err">${ex.message}</div>`;
+      errBox.innerHTML = `<div class="flash err">${esc(ex.message)}</div>`;
     }
   };
   return root;
@@ -135,7 +146,7 @@ function shell(content) {
       <div class="row" style="margin-top:1.5rem"><button type="button" data-logout>Выйти</button></div>
     </aside>
     <main class="main">
-      ${flash ? `<div class="flash ${flash.kind === "err" ? "err" : "ok"}">${flash.msg}</div>` : ""}
+      ${flash ? `<div class="flash ${flash.kind === "err" ? "err" : "ok"}">${esc(flash.msg)}</div>` : ""}
       <div data-page></div>
     </main>
   </div>`);
@@ -168,20 +179,20 @@ async function pageDashboard() {
   async function load() {
     const [s, e] = await Promise.all([api("/status"), api("/events?limit=30")]);
     box.querySelector("[data-cards]").innerHTML = `
-      <div class="panel"><h2>Текущий сервер</h2><div class="stat mono">${s.current_server || "—"}</div>
-      <p class="muted">egress ${s.egress_ip || "?"} · anet ${s.anet_ok ? "ok" : "fail"}</p></div>
-      <div class="panel"><h2>Failover</h2><div class="stat mono">${s.failover_policy || "—"}</div>
-      <p class="muted">client ${s.client_runtime || "?"} · server ${s.server_runtime || "?"}</p></div>
-      <div class="panel"><h2>Переключения</h2><div class="stat">${s.switches_count ?? "—"}</div>
-      <p class="muted">can_switch: ${s.can_switch}</p></div>`;
+      <div class="panel"><h2>Текущий сервер</h2><div class="stat mono">${esc(s.current_server || "—")}</div>
+      <p class="muted">egress ${esc(s.egress_ip || "?")} · anet ${s.anet_ok ? "ok" : "fail"}</p></div>
+      <div class="panel"><h2>Failover</h2><div class="stat mono">${esc(s.failover_policy || "—")}</div>
+      <p class="muted">client ${esc(s.client_runtime || "?")} · server ${esc(s.server_runtime || "?")}</p></div>
+      <div class="panel"><h2>Переключения</h2><div class="stat">${esc(s.switches_count ?? "—")}</div>
+      <p class="muted">can_switch: ${esc(s.can_switch)}</p></div>`;
     box.querySelector("[data-switch]").disabled = !s.can_switch;
     const rows = (e.events || [])
       .map(
         (ev) => `<tr>
         <td class="mono">${ev.at ? new Date(ev.at * 1000).toLocaleString() : "—"}</td>
-        <td>${ev.kind}</td>
+        <td>${esc(ev.kind)}</td>
         <td><span class="badge ${ev.ok ? "ok" : "bad"}">${ev.ok ? "ok" : "fail"}</span></td>
-        <td class="mono">${JSON.stringify(ev.detail || {}).slice(0, 120)}</td></tr>`
+        <td class="mono">${esc(JSON.stringify(ev.detail || {}).slice(0, 120))}</td></tr>`
       )
       .join("");
     box.querySelector("[data-events]").innerHTML = `<table><thead><tr><th>время</th><th>kind</th><th>ok</th><th>detail</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -213,11 +224,11 @@ async function pageServers() {
       .map((row) => {
         const host = (row.server || "").split(":")[0];
         return `<tr>
-          <td class="mono">${row.server}</td>
+          <td class="mono">${esc(row.server)}</td>
           <td><span class="badge ${row.anet?.ok ? "ok" : "bad"}">${row.anet?.ok ? "ok" : "fail"} ${row.anet?.ms ?? ""}ms</span></td>
           <td><span class="badge ${row.ssh?.ok ? "ok" : "bad"}">${row.ssh?.ok ? "ok" : "fail"}</span></td>
-          <td><span class="badge">${row.runtime || "?"}</span></td>
-          <td><button type="button" data-host="${host}">restart</button></td></tr>`;
+          <td><span class="badge">${esc(row.runtime || "?")}</span></td>
+          <td><button type="button" data-host="${esc(host)}">restart</button></td></tr>`;
       })
       .join("");
     const tbl = el(
@@ -446,7 +457,7 @@ async function render() {
       root.replaceChildren(loginView());
       return;
     }
-    page = el(`<div class="flash err">${ex.message}</div>`);
+    page = el(`<div class="flash err">${esc(ex.message)}</div>`);
   }
   root.replaceChildren(shell(page));
 }

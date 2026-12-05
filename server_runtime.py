@@ -147,3 +147,27 @@ def compose_config_dir(cfg: dict) -> str:
     cdir = compose_dir(cfg)
     parent = cdir.rsplit("/", 1)[0] if "/" in cdir else install
     return f"{parent}/config"
+
+
+def server_toml_name(cfg: dict) -> str:
+    name = (cfg.get("anet_server_bootstrap_server_toml_name") or "server.toml").strip() or "server.toml"
+    return name
+
+
+def docker_server_toml_path(cfg: dict) -> str:
+    """Путь server.toml, который монтирует compose (config/)."""
+    return f"{compose_config_dir(cfg).rstrip('/')}/{server_toml_name(cfg)}"
+
+
+def sync_docker_server_toml_cmd(cfg: dict, source_toml: str) -> str:
+    """
+    После записи legacy install_dir/server.toml скопировать в config/ для контейнера.
+    Не ломает systemd: на systemd-нодах команду не вызывают.
+    """
+    cfg_dir = compose_config_dir(cfg)
+    dest = docker_server_toml_path(cfg)
+    src = (source_toml or "").strip()
+    return (
+        f"mkdir -p {shlex.quote(cfg_dir)} "
+        f"&& cp -a {shlex.quote(src)} {shlex.quote(dest)}"
+    )

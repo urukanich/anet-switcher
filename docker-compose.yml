@@ -1,6 +1,9 @@
 # Локальный свитчер + anet-client в одном контейнере.
 # Скопируйте switcher.example.toml → ./data/switcher.toml и client.toml в ./data/
 # Затем: docker compose up -d --build
+#
+# Сеть: 0.0.0.0 — доступ из LAN (не ломаем). Для недоверенной сети задайте:
+#   ANET_API_AUTH=1 ANET_API_BEARER_TOKEN=... в environment или .env
 
 services:
   anet-switcher:
@@ -22,8 +25,12 @@ services:
       ANET_CLIENT_RUNTIME: process
       ANET_SWITCHER_CONFIG: /opt/anet-client/switcher.toml
       ANET_CLIENT_TOML: /opt/anet-client/client.toml
+      # Слушать на всех интерфейсах — доступ из локальной сети
       ANET_SWITCHER_API_HOST: "0.0.0.0"
       ANET_SWITCHER_API_PORT: "8765"
+      # Рекомендуется в LAN с недоверенными хостами (по умолчанию выкл. — совместимость):
+      # ANET_API_AUTH: "1"
+      # ANET_API_BEARER_TOKEN: "сгенерируйте-длинный-секрет"
       ANET_STATE_FILE: /var/lib/anet-switcher/state.json
       ANET_SERVER_CONFIG_DB: /var/lib/anet-switcher/anet-server-config.sqlite
     volumes:

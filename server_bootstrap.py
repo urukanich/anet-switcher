@@ -262,24 +262,50 @@ def bootstrap_one_host(
 
     probe = remote_probe_installed(host, ssh_port, user, key_path, install_dir, bin_name, svc, tmo)
     has_any = probe["has_binary"] or probe["has_unit"]
+    deploy_runtime = default_server_runtime(cfg)
+
+    # Docker: skip/fail по compose.yml + бинарник (unit может отсутствовать)
+    docker_probe = None
+    if deploy_runtime == "docker" or if_present in ("skip", "fail"):
+        try:
+            from server_runtime import remote_probe_docker
+
+            docker_probe = remote_probe_docker(cfg, host, ssh_port, user, key_path, tmo)
+            probe = {**probe, "docker": docker_probe}
+            if docker_probe.get("compose_file") or docker_probe.get("container_running"):
+                has_any = True
+        except Exception as e:
+            log.debug("docker probe %s: %s", host, e)
 
     if if_present == "fail" and has_any:
         return {
             "host": host,
             "ok": False,
-            "error": "уже есть бинарник и/или unit (if_present=fail); используйте skip или reinstall",
+            "error": "уже есть бинарник и/или unit/compose (if_present=fail); используйте skip или reinstall",
             "http_status": 409,
             "probe": probe,
         }
-    if if_present == "skip" and probe["has_binary"] and probe["has_unit"]:
-        return {
-            "host": host,
-            "ok": True,
-            "skipped": True,
-            "message": "бинарник и unit уже существуют",
-            "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
-            "probe": probe,
-        }
+    if if_present == "skip":
+        if deploy_runtime == "docker":
+            if probe.get("has_binary") and docker_probe and docker_probe.get("compose_file"):
+                return {
+                    "host": host,
+                    "ok": True,
+                    "skipped": True,
+                    "message": "бинарник и compose уже существуют",
+                    "runtime": "docker",
+                    "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
+                    "probe": probe,
+                }
+        elif probe["has_binary"] and probe["has_unit"]:
+            return {
+                "host": host,
+                "ok": True,
+                "skipped": True,
+                "message": "бинарник и unit уже существуют",
+                "suggest_add_to_servers": _suggest_servers_entry(host, anet_listen),
+                "probe": probe,
+            }
 
     if uses_pem:
         c, k = local_generate_quic_tls_pems()
@@ -290,8 +316,6 @@ def bootstrap_one_host(
     dbp = _config_db_path(cfg)
     tname_db = (bootstrap_server_template_name or "").strip() or f"bootstrap-server-{_sanitize_bootstrap_stem(host)}"
     cname_db = (bootstrap_client_template_name or "").strip() or f"bootstrap-client-{_sanitize_bootstrap_stem(host)}"
-
-    deploy_runtime = default_server_runtime(cfg)
 
     if dry_run:
         return {
@@ -444,9 +468,21 @@ def bootstrap_one_host(
             try:
                 from server_config_db import set_host_runtime
 
-                set_host_runtime(cfg, host, "docker")
+                rt_set = set_host_runtime(cfg, host, "docker")
+                if not rt_set.get("ok"):
+                    return {
+                        "host": host,
+                        "ok": False,
+                        "error": f"compose up ok, но host_runtime: {rt_set.get('error') or 'failed'}",
+                        "runtime": "docker",
+                    }
             except Exception as e:
-                log.warning("set_host_runtime docker %s: %s", host, e)
+                return {
+                    "host": host,
+                    "ok": False,
+                    "error": f"compose up ok, но set_host_runtime: {e}",
+                    "runtime": "docker",
+                }
             unit_path_out = None
             runtime_out = "docker"
         else:

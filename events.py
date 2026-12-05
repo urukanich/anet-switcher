@@ -97,6 +97,26 @@ def emit(kind: str, ok: bool, detail: dict[str, Any] | None = None, *, cfg: dict
     return ev
 
 
+def _webhook_url_blocked(url: str) -> str | None:
+    """
+    Блокируем только очевидный cloud-metadata SSRF.
+    localhost / LAN webhooks оставляем (типичный ops-сценарий).
+    """
+    u = (url or "").strip().lower()
+    if not u:
+        return "пустой URL"
+    # AWS/GCP/Azure metadata и link-local metadata
+    blocked_needles = (
+        "169.254.169.254",
+        "metadata.google.internal",
+        "[fd00:ec2::254]",
+    )
+    for n in blocked_needles:
+        if n in u:
+            return f"запрещённый metadata-хост ({n})"
+    return None
+
+
 def _post_webhooks(urls: list[str], payload: dict[str, Any], timeout: float) -> None:
     try:
         import httpx
@@ -104,8 +124,12 @@ def _post_webhooks(urls: list[str], payload: dict[str, Any], timeout: float) -> 
         log.warning("webhooks: нет httpx")
         return
     for url in urls:
+        blocked = _webhook_url_blocked(url)
+        if blocked:
+            log.warning("webhook %s пропущен: %s", url, blocked)
+            continue
         try:
-            r = httpx.post(url, json=payload, timeout=timeout)
+            r = httpx.post(url, json=payload, timeout=timeout, follow_redirects=False)
             if r.status_code >= 400:
                 log.warning("webhook %s → HTTP %s", url, r.status_code)
         except Exception as e:

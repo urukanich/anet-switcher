@@ -71,6 +71,7 @@ def base_cfg(tmp_path):
         "observability_bandwidth_probe_megabytes": 4,
         "observability_bandwidth_ssh_timeout_sec": 120.0,
         "api_post_rate_limit_per_minute": 0,
+        "api_trust_x_forwarded_for": False,
         "failover_policy": "egress_first",
         "event_webhook_urls": [],
         "event_webhook_timeout_sec": 5.0,
