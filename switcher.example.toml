@@ -129,8 +129,16 @@ github_download_timeout_sec = 300
 # observability_bandwidth_probe_megabytes = 4
 # observability_bandwidth_ssh_timeout_sec = 120
 
-# Лимит POST в минуту на IP (скользящее окно 60 с); 0 = выкл. Переменная окружения: ANET_POST_RATE_LIMIT
+# Лимит POST в минуту на IP[+токен] (скользящее окно 60 с); 0 = выкл. Env: ANET_POST_RATE_LIMIT
 # api_post_rate_limit_per_minute = 0
+# Отдельный лимит на опасные POST (/switch, apply, bootstrap, configure, migrate, …); 0 = только глобальный.
+# Env: ANET_POST_RATE_LIMIT_DANGEROUS
+# api_post_rate_limit_dangerous_per_minute = 0
+# Ключ лимита: IP|actor (basic user / bearer). false — только IP. Env: ANET_POST_RATE_LIMIT_BY_TOKEN
+# api_post_rate_limit_by_token = true
+# Опасные POST требуют confirm=true / ?confirm=1 / X-Confirm-Action: true (dry_run без confirm).
+# Env: ANET_DANGEROUS_POST_CONFIRM
+# api_dangerous_post_confirm = false
 # Доверять X-Forwarded-For только за своим reverse proxy (иначе спуф). Env: ANET_TRUST_X_FORWARDED_FOR
 # api_trust_x_forwarded_for = false
 

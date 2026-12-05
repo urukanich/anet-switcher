@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import logging
 import secrets
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -79,16 +79,23 @@ def _parse_basic_header(value: str) -> tuple[str, str] | None:
     return user, password
 
 
+def _set_actor(request: Request, actor: dict[str, Any]) -> None:
+    request.state.api_actor = actor
+
+
 def check_http_api_auth(request: Request, cfg: dict) -> Response | None:
     """
     Возвращает Starlette Response (401/503) если запрос нужно отклонить, иначе None.
+    При успехе пишет request.state.api_actor = {method, label, user?}.
     """
     from starlette.responses import JSONResponse
 
     if not cfg.get("api_auth_enabled"):
+        _set_actor(request, {"method": "none", "label": "anonymous"})
         return None
     path = request.url.path
     if _path_is_public(path, cfg):
+        _set_actor(request, {"method": "public", "label": "public"})
         return None
 
     if api_auth_misconfigured(cfg):
@@ -109,10 +116,12 @@ def check_http_api_auth(request: Request, cfg: dict) -> Response | None:
 
     if bearer_token:
         if x_key and _safe_str_equal(bearer_token, x_key):
+            _set_actor(request, {"method": "x-api-key", "label": "bearer"})
             return None
         if auth.lower().startswith("bearer "):
             got = auth[7:].strip()
             if _safe_str_equal(bearer_token, got):
+                _set_actor(request, {"method": "bearer", "label": "bearer"})
                 return None
 
     if basic_user and basic_password:
@@ -120,6 +129,7 @@ def check_http_api_auth(request: Request, cfg: dict) -> Response | None:
         if parsed is not None:
             u, p = parsed
             if _safe_str_equal(basic_user, u) and _safe_str_equal(basic_password, p):
+                _set_actor(request, {"method": "basic", "label": u, "user": u})
                 return None
 
     return JSONResponse(

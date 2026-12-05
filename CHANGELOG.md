@@ -26,6 +26,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Rate limit: лимит на опасные POST, ключ IP+actor; опциональный **`api_dangerous_post_confirm`**
+- **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**
+- Audit/events: поле **`actor`**; семантика server.toml при configure; **`POST /servers/configure/rollback`**
+
 ### Fixed
 
 - Поиск `switcher.toml` снова учитывает корень репозитория после переезда в `anet_switcher/`
@@ -33,6 +39,6 @@
 - Pre-commit Ruff pin совпадает с `uv.lock`; mypy без ignore на bootstrap/configure/apply
 - Адаптер `progress_sink` для фонового `/updates/apply` (раньше kwargs вызывались как positional dict)
 
-### Planned
+### Changed
 
-- См. **[ROADMAP.md](ROADMAP.md)**
+- ROADMAP: deb-пакет снят с планов; пункты 2.1 / 3.1 / §6 отмечены сделанными

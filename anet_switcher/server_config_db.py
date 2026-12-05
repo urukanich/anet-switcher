@@ -463,7 +463,21 @@ def append_audit_log(cfg: dict, kind: str, ok: bool, detail: dict[str, Any]) -> 
         k = (kind or "").strip()
         if not k:
             return
-        dj = json.dumps(detail or {}, ensure_ascii=False)
+        payload = dict(detail or {})
+        if "actor" not in payload:
+            try:
+                from anet_switcher.api_actor import get_api_actor
+
+                actor = get_api_actor()
+                if actor:
+                    payload["actor"] = {
+                        "method": actor.get("method"),
+                        "label": actor.get("label"),
+                        "user": actor.get("user"),
+                    }
+            except Exception:
+                pass
+        dj = json.dumps(payload, ensure_ascii=False)
         with connect(cfg) as conn:
             conn.execute(
                 "INSERT INTO apply_audit (at, kind, ok, detail_json) VALUES (?, ?, ?, ?)",

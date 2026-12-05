@@ -70,11 +70,25 @@ def emit(kind: str, ok: bool, detail: dict[str, Any] | None = None, *, cfg: dict
     detail не должен содержать секреты (пароли, ключи, токены).
     """
     _ensure_ring_capacity(cfg)
+    detail_out = dict(detail or {})
+    if "actor" not in detail_out:
+        try:
+            from anet_switcher.api_actor import get_api_actor
+
+            actor = get_api_actor()
+            if actor:
+                detail_out["actor"] = {
+                    "method": actor.get("method"),
+                    "label": actor.get("label"),
+                    "user": actor.get("user"),
+                }
+        except Exception:
+            pass
     ev = {
         "at": time.time(),
         "kind": (kind or "unknown").strip() or "unknown",
         "ok": bool(ok),
-        "detail": dict(detail or {}),
+        "detail": detail_out,
     }
     with _lock:
         if _history_max > 0:

@@ -16,13 +16,15 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Body, FastAPI, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
 import anet_switcher.server_config_db as server_cfg_db
+from anet_switcher.api_actor import reset_api_actor, set_api_actor
 from anet_switcher.api_auth import check_http_api_auth, validate_api_auth_config
+from anet_switcher.backup import backup_candidates, build_backup_zip
 from anet_switcher.bandwidth_ssh import attach_bandwidth_to_server_rows
 from anet_switcher.checker import (
     check_anet_reachable,
@@ -53,7 +55,7 @@ from anet_switcher.events import (
     history_max as events_history_max,
 )
 from anet_switcher.observability import collect_servers_status
-from anet_switcher.rate_limit import check_post_rate_limit
+from anet_switcher.rate_limit import check_post_rate_limit, is_dangerous_post_path
 from anet_switcher.remote_ssh import (
     command_to_shell_string,
     exec_allowed,
@@ -62,7 +64,7 @@ from anet_switcher.remote_ssh import (
     run_remote_command,
 )
 from anet_switcher.server_bootstrap import run_bootstrap
-from anet_switcher.server_configure import apply_client_template, config_status, run_configure
+from anet_switcher.server_configure import apply_client_template, config_status, run_configure, run_configure_rollback
 from anet_switcher.server_runtime import host_server_runtime, remote_server_action
 from anet_switcher.speed_metrics import build_speed_report, reset_speed_baseline
 from anet_switcher.state_persist import load_persistent_state, save_persistent_state
@@ -158,20 +160,73 @@ app = FastAPI(
 
 
 @app.middleware("http")
-async def _api_auth_middleware(request: Request, call_next):
-    resp = check_http_api_auth(request, load_config())
-    if resp is not None:
-        return resp
-    return await call_next(request)
-
-
-@app.middleware("http")
 async def _post_rate_limit_middleware(request: Request, call_next):
-    """Регистрируется после auth → выполняется первым на входящем запросе (лимит POST до проверки токена)."""
+    """Регистрируется до auth → на входе выполняется после auth (ключ IP[+actor])."""
     rl = check_post_rate_limit(request, load_config())
     if rl is not None:
         return rl
     return await call_next(request)
+
+
+@app.middleware("http")
+async def _dangerous_confirm_middleware(request: Request, call_next):
+    """Опциональное подтверждение опасных POST (header / query / body.confirm). dry_run без confirm."""
+    cfg = load_config()
+    if not cfg.get("api_dangerous_post_confirm") or request.method != "POST":
+        return await call_next(request)
+    if not is_dangerous_post_path(request.url.path):
+        return await call_next(request)
+
+    hdr = (request.headers.get("x-confirm-action") or "").strip().lower()
+    if hdr in ("1", "true", "yes", "on"):
+        return await call_next(request)
+    q = (request.query_params.get("confirm") or "").strip().lower()
+    if q in ("1", "true", "yes", "on"):
+        return await call_next(request)
+
+    body = await request.body()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(request.scope, receive)
+
+    confirmed = False
+    dry_run = False
+    if body:
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict):
+                confirmed = bool(data.get("confirm"))
+                dry_run = bool(data.get("dry_run"))
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+            pass
+    if dry_run or confirmed:
+        return await call_next(request)
+    return JSONResponse(
+        {
+            "ok": False,
+            "error": "опасный POST: задайте confirm=true в JSON, ?confirm=1 или заголовок X-Confirm-Action: true "
+            "(api_dangerous_post_confirm)",
+            "error_code": "confirm_required",
+        },
+        status_code=400,
+    )
+
+
+@app.middleware("http")
+async def _api_auth_middleware(request: Request, call_next):
+    """Регистрируется последним → выполняется первым: actor в request.state + ContextVar."""
+    cfg = load_config()
+    resp = check_http_api_auth(request, cfg)
+    if resp is not None:
+        return resp
+    actor = getattr(request.state, "api_actor", None)
+    token = set_api_actor(actor if isinstance(actor, dict) else None)
+    try:
+        return await call_next(request)
+    finally:
+        reset_api_actor(token)
 
 
 # Состояние (заполняется фоновым потоком)
@@ -266,6 +321,16 @@ class ServersConfigureBody(BaseModel):
     template_name: str | None = Field(None, description="На этот запуск подставить другой шаблон (тело из БД)")
     dry_run: bool = Field(False, description="true: не SFTP, только rendered_preview")
     restart: bool = Field(True, description="После заливки server.toml — systemctl restart сервиса сервера")
+    confirm: bool = Field(False, description="При api_dangerous_post_confirm — явное подтверждение")
+
+
+class ServersConfigureRollbackBody(BaseModel):
+    hosts: list[str] | None = Field(
+        None,
+        description="null — все из servers; иначе подмножество. Нужен файл *.anet-switcher-prev на ноде",
+    )
+    restart: bool = Field(True, description="После отката — restart anet-server / compose")
+    confirm: bool = Field(False, description="При api_dangerous_post_confirm — явное подтверждение")
 
 
 class HostGroupCreateBody(BaseModel):
@@ -296,6 +361,7 @@ class MigrateToDockerBody(BaseModel):
         description="null — все хосты из servers; иначе IP/имена как в POST /servers/restart",
     )
     dry_run: bool = Field(False, description="true: только план без изменений на нодах")
+    confirm: bool = Field(False, description="При api_dangerous_post_confirm — явное подтверждение")
 
 
 class ServerBootstrapBody(BaseModel):
@@ -621,6 +687,46 @@ def root():
 @app.get("/health", tags=["general"])
 def health():
     return {"status": "ok"}
+
+
+@app.get("/backup/manifest", tags=["general"])
+def backup_manifest(
+    include_client_toml: bool = Query(True, description="Включать client_toml_path в список"),
+):
+    """Список локальных файлов для бэкапа (без SSH-ключей)."""
+    cfg = load_config()
+    items = backup_candidates(cfg, include_client_toml=include_client_toml)
+    return {
+        "ok": True,
+        "items": items,
+        "note": "ssh_key_path не входит в архив — копируйте ключ отдельно",
+    }
+
+
+@app.get("/backup", tags=["general"])
+def backup_download(
+    include_client_toml: bool = Query(True, description="Включить client.toml в zip"),
+):
+    """
+    Zip: switcher.toml, state JSON, SQLite config DB, опционально client.toml.
+    SSH private key не включается.
+    """
+    cfg = load_config()
+    data, meta = build_backup_zip(cfg, include_client_toml=include_client_toml)
+    if not meta.get("included"):
+        return JSONResponse(
+            {"ok": False, "error": "нет файлов для архива", "manifest": meta},
+            status_code=404,
+        )
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="anet-switcher-backup-{stamp}.zip"',
+            "X-Backup-Included": str(len(meta.get("included") or [])),
+        },
+    )
 
 
 @app.get("/client/stats", tags=["statistics"])
@@ -1326,6 +1432,43 @@ def servers_configure(body: ServersConfigureBody):
             "configure_host_groups_any_empty",
             "configure_host_groups_union_missing",
         ):
+            return JSONResponse(out, status_code=400)
+        code = 200 if out.get("ok") else 500
+        return JSONResponse(out, status_code=code)
+    finally:
+        release_apply_slot()
+
+
+@app.post("/servers/configure/rollback", tags=["servers"])
+def servers_configure_rollback(body: ServersConfigureRollbackBody = Body(default_factory=ServersConfigureRollbackBody)):
+    """Откат server.toml из {path}.anet-switcher-prev (после configure); опционально restart."""
+    cfg = load_config()
+    ce = _require_configure_enabled(cfg)
+    if ce:
+        return ce
+    err = _require_remote_mgmt(cfg)
+    if err:
+        return err
+    if not try_reserve_apply_slot():
+        return JSONResponse(
+            {"ok": False, "error": "занят слот (идёт apply, bootstrap или configure)"},
+            status_code=409,
+        )
+    try:
+        out = run_configure_rollback(cfg, body.hosts, restart=bool(body.restart))
+        emit_event(
+            "configure_rollback",
+            bool(out.get("ok")),
+            {
+                "hosts": body.hosts,
+                "restart": bool(body.restart),
+                "error": out.get("error"),
+                "error_code": out.get("error_code"),
+                "results_ok": sum(1 for r in (out.get("results") or []) if r.get("ok")),
+            },
+            cfg=cfg,
+        )
+        if out.get("error_code") in ("host_not_in_servers", "hosts_empty"):
             return JSONResponse(out, status_code=400)
         code = 200 if out.get("ok") else 500
         return JSONResponse(out, status_code=code)

@@ -22,16 +22,76 @@ log = logging.getLogger("anet-switcher.configure")
 _BACKUP_SUFFIX = ".anet-switcher-prev"
 
 
-def _validate_rendered_server_toml(text: str) -> None:
-    """Проверка синтаксиса TOML перед SFTP (tomllib / tomli)."""
+def _load_tomllib():
     try:
         import tomllib
+
+        return tomllib
     except ImportError:
         import tomli as tomllib
+
+        return tomllib
+
+
+def _validate_rendered_server_toml(text: str) -> dict:
+    """Синтаксис TOML + лёгкая семантика ANet; возвращает разобранный dict."""
+    tomllib = _load_tomllib()
     try:
-        tomllib.loads(text)
+        data = tomllib.loads(text)
     except Exception as e:
         raise ValueError(f"невалидный TOML после подстановок плейсхолдеров: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("корень server.toml должен быть таблицей")
+    errs = validate_server_toml_semantics(data)
+    if errs:
+        raise ValueError("семантика server.toml: " + "; ".join(errs))
+    return data
+
+
+def validate_server_toml_semantics(data: dict[str, Any]) -> list[str]:
+    """
+    Минимальные проверки схемы ANet (секции/поля), без полной валидации значений.
+    Пустой список = ок.
+    """
+    errs: list[str] = []
+    if not isinstance(data, dict):
+        return ["корень не таблица"]
+
+    server = data.get("server")
+    if not isinstance(server, dict):
+        errs.append("нет секции [server]")
+    else:
+        q = server.get("quic_bind_to")
+        if not q or not str(q).strip():
+            errs.append("server.quic_bind_to пуст")
+        elif ":" not in str(q):
+            errs.append("server.quic_bind_to должен быть host:port")
+
+    crypto = data.get("crypto")
+    if not isinstance(crypto, dict):
+        errs.append("нет секции [crypto]")
+    else:
+        for key in ("quic_cert", "quic_key", "server_signing_key"):
+            v = crypto.get(key)
+            if v is None or (isinstance(v, str) and not v.strip()):
+                errs.append(f"crypto.{key} пуст")
+            elif isinstance(v, str) and ("{" in v and "}" in v):
+                errs.append(f"crypto.{key}: нераскрытый плейсхолдер")
+
+    network = data.get("network")
+    if not isinstance(network, dict):
+        errs.append("нет секции [network]")
+    else:
+        for key in ("mask", "net", "gateway", "self_ip", "if_name"):
+            v = network.get(key)
+            if v is None or (isinstance(v, str) and not str(v).strip()):
+                errs.append(f"network.{key} пуст")
+
+    auth = data.get("authentication")
+    if auth is not None and not isinstance(auth, dict):
+        errs.append("authentication должна быть таблицей")
+
+    return errs
 
 
 def _sanitize_audit_results(results: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
@@ -741,3 +801,120 @@ def config_status(cfg: dict) -> dict[str, Any]:
         }
     except ValueError as e:
         return {"ok": False, "error": str(e)}
+
+
+def run_configure_rollback(
+    cfg: dict,
+    hosts: list[str] | None,
+    *,
+    restart: bool = True,
+    require_hosts_in_servers: bool = True,
+) -> dict[str, Any]:
+    """
+    Явный откат server.toml из {path}.anet-switcher-prev на выбранных хостах
+    (файл создаётся при успешной выкладке POST /servers/configure).
+    """
+    from anet_switcher.remote_ssh import hosts_from_servers
+
+    allowed = hosts_from_servers(list(cfg.get("servers") or []))
+    if require_hosts_in_servers and not allowed:
+        return {"ok": False, "error": "список servers пуст", "results": []}
+
+    if hosts is None:
+        target_hosts = list(allowed)
+    else:
+        target_hosts = []
+        for h in hosts:
+            hh = (h or "").strip()
+            if not hh:
+                continue
+            if require_hosts_in_servers and hh not in allowed:
+                return {
+                    "ok": False,
+                    "error": f"хост {hh!r} не в servers",
+                    "error_code": "host_not_in_servers",
+                    "results": [],
+                }
+            target_hosts.append(hh)
+    if not target_hosts:
+        return {"ok": False, "error": "нет хостов для rollback", "error_code": "hosts_empty", "results": []}
+
+    ssh_port = int(cfg.get("ssh_port") or 22)
+    user = (cfg.get("ssh_remote_user") or "root").strip()
+    key_path = (cfg.get("ssh_key_path") or "").strip() or None
+    tmo = float(cfg.get("ssh_exec_timeout_sec") or 120)
+
+    results: list[dict[str, Any]] = []
+    overall = True
+    for host in target_hosts:
+        binding = db.get_binding(cfg, host)
+        overrides_json = binding.get("overrides_json") if binding else None
+        remote_toml = build_server_toml_placeholder_map(cfg, host, _parse_overrides(overrides_json))[
+            "server_toml_remote_path"
+        ]
+        rt_q = shlex.quote(remote_toml)
+        prev_q = shlex.quote(remote_toml + _BACKUP_SUFFIX)
+        rb_cmd = f"if [ -f {prev_q} ]; then cp -a {prev_q} {rt_q}; else echo NO_PREV; false; fi"
+        if host_server_runtime(cfg, host) == "docker":
+            rb_cmd += f" && {sync_docker_server_toml_cmd(cfg, remote_toml)}"
+
+        try:
+            code, out, err = run_remote_command(host, ssh_port, user, key_path, rb_cmd, tmo)
+        except Exception as e:
+            results.append({"host": host, "ok": False, "error": str(e)})
+            overall = False
+            continue
+
+        if code != 0:
+            results.append(
+                {
+                    "host": host,
+                    "ok": False,
+                    "error": (err or out or f"rollback exit {code}").strip(),
+                    "server_toml": remote_toml,
+                    "prev": remote_toml + _BACKUP_SUFFIX,
+                }
+            )
+            overall = False
+            continue
+
+        restarted = False
+        if restart:
+            rc, rout, rerr = remote_server_action(
+                cfg, host, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=tmo
+            )
+            if rc != 0:
+                results.append(
+                    {
+                        "host": host,
+                        "ok": False,
+                        "error": (rerr or rout or f"restart exit {rc}").strip(),
+                        "rolled_back_file": True,
+                        "server_toml": remote_toml,
+                    }
+                )
+                overall = False
+                continue
+            restarted = True
+
+        results.append(
+            {
+                "host": host,
+                "ok": True,
+                "server_toml": remote_toml,
+                "restored_from": remote_toml + _BACKUP_SUFFIX,
+                "restarted": restarted,
+            }
+        )
+
+    try:
+        db.append_audit_log(
+            cfg,
+            "configure_rollback",
+            overall,
+            {"hosts": target_hosts, "restart": restart, "results": results},
+        )
+    except Exception as e:
+        log.warning("audit configure_rollback: %s", e)
+
+    return {"ok": overall, "results": results}

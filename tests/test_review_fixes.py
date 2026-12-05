@@ -51,5 +51,8 @@ def test_rate_limit_ignores_xff_by_default():
         headers = {"x-forwarded-for": "1.2.3.4"}
         client = type("C", (), {"host": "10.0.0.9"})()
 
-    assert _client_key(R(), {"api_trust_x_forwarded_for": False}) == "10.0.0.9"
-    assert _client_key(R(), {"api_trust_x_forwarded_for": True}) == "1.2.3.4"
+    # без by_token — чистый IP; XFF только при trust
+    assert _client_key(R(), {"api_trust_x_forwarded_for": False, "api_post_rate_limit_by_token": False}) == "10.0.0.9"
+    assert _client_key(R(), {"api_trust_x_forwarded_for": True, "api_post_rate_limit_by_token": False}) == "1.2.3.4"
+    # с by_token — суффикс actor (anon без request.state)
+    assert _client_key(R(), {"api_trust_x_forwarded_for": False}).startswith("10.0.0.9|")
