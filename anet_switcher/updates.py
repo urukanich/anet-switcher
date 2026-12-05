@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 from packaging.version import InvalidVersion, Version
 
-from remote_ssh import hosts_from_servers, run_remote_command
+from anet_switcher.remote_ssh import hosts_from_servers, run_remote_command
 
 log = logging.getLogger("anet-switcher.updates")
 

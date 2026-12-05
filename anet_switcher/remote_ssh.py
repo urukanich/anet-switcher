@@ -10,7 +10,7 @@ from pathlib import Path
 
 import paramiko
 
-from checker import parse_address
+from anet_switcher.checker import parse_address
 
 log = logging.getLogger("anet-switcher.remote")
 

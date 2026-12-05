@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from textwrap import dedent
 
-from anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF
+from anet_switcher.anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF
 
 
 def default_server_toml_bootstrap_template() -> str:

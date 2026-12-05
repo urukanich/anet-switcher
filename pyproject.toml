@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "anet-switcher"
 version = "0.8.0"
@@ -18,24 +22,73 @@ dependencies = [
   "packaging>=23.0",
 ]
 
+[project.scripts]
+anet-switcher = "anet_switcher.__main__:main"
+
 [dependency-groups]
 dev = [
   "pytest>=8.0.0",
+  "pytest-cov>=5.0.0",
   "ruff>=0.9.0",
+  "mypy>=1.11.0",
+  "pre-commit>=4.0.0",
+  "types-paramiko>=3.4.0",
 ]
 
+[tool.hatch.build.targets.wheel]
+packages = ["anet_switcher"]
+
 [tool.uv]
-package = false
+package = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-filterwarnings = ["ignore::DeprecationWarning"]
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+addopts = [
+  "--cov=anet_switcher",
+  "--cov-report=term-missing:skip-covered",
+  "--cov-fail-under=20",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["anet_switcher"]
+omit = ["anet_switcher/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["anet_switcher"]
+ignore_missing_imports = true
+check_untyped_defs = false
+allow_untyped_defs = true
+warn_return_any = false
+warn_unused_ignores = true
+no_implicit_optional = true
+pretty = true
+# Постепенная типизация: пока не блокируем CI на всём дереве
+exclude = ["(?x)(tests/|web/)"]
+
+[[tool.mypy.overrides]]
+module = [
+  "anet_switcher.main",
+  "anet_switcher.server_bootstrap",
+  "anet_switcher.server_configure",
+  "anet_switcher.updates_apply",
+  "anet_switcher.checker",
+]
+ignore_errors = true
 
 [tool.ruff]
 target-version = "py310"
 line-length = 120
-src = [".", "tests"]
+src = ["anet_switcher", "tests", "main.py"]
 extend-exclude = [
   ".venv",
   "venv",
@@ -46,19 +99,19 @@ extend-exclude = [
 
 [tool.ruff.lint]
 select = [
-  "E",   # pycodestyle errors
-  "F",   # pyflakes
-  "I",   # isort
-  "UP",  # pyupgrade
-  "B",   # bugbear
-  "SIM", # simplify
+  "E",
+  "F",
+  "I",
+  "UP",
+  "B",
+  "SIM",
 ]
 ignore = [
-  "E501",   # line length — не блокируем CI на длинных строках
-  "B008",   # FastAPI Depends/Query в defaults
-  "SIM105", # try/except/pass vs suppress — ок для ops-кода
-  "SIM103", # return condition directly — вкус
-  "SIM108", # ternary vs if — вкус
+  "E501",
+  "B008",
+  "SIM105",
+  "SIM103",
+  "SIM108",
 ]
 
 [tool.ruff.lint.per-file-ignores]

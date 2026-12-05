@@ -1,4 +1,4 @@
-from events import configure_event_history, emit, history_max, list_events
+from anet_switcher.events import configure_event_history, emit, history_max, list_events
 
 
 def test_emit_fills_ring_newest_first():

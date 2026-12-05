@@ -11,8 +11,10 @@
 | **[docs/manual.md](docs/manual.md)** | Конфигурация, переменные окружения, SSH, systemd, полный список **API**, поведение, безопасность |
 | **[docs/bootstrap.md](docs/bootstrap.md)** | Первичная установка **anet-server**, два пайплайна (с нуля / существующие ноды), плейсхолдеры, флаги **`anet_server_*`** |
 | **[ROADMAP.md](ROADMAP.md)** | Планы развития |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Dev-setup, checks, layout пакета |
+| **[CHANGELOG.md](CHANGELOG.md)** | История релизов |
 | **`switcher.example.toml`** | Пример всех ключей TOML |
-| **`pyproject.toml`** / **`uv.lock`** | Зависимости, Ruff, pytest; установка: **`uv sync --group dev`** |
+| **`pyproject.toml`** / **`uv.lock`** | Зависимости, Ruff, pytest, mypy; установка: **`uv sync --group dev`** |
 | **`requirements.txt`** | Пинны для `pip` / `install-ubuntu.sh` (экспорт из uv) |
 
 ## Требования
@@ -51,12 +53,14 @@ sudo ANET_SWITCHER_CONFIG=/opt/anet-client/switcher.toml ./venv/bin/python -m uv
 
 ```bash
 uv sync --group dev
+pre-commit install   # опционально: ruff на commit
 uv run ruff check .
 uv run ruff format .
+uv run mypy
 uv run pytest
 ```
 
-CI: **`.github/workflows/ci.yml`** (ruff + pytest на Python 3.10/3.12).
+Пакет: **`anet_switcher/`**; совместимый entrypoint — корневой **`main.py`** (`uvicorn main:app`). CI: **`.github/workflows/ci.yml`** (ruff + mypy + pytest на Python 3.10/3.12).
 
 Для постоянной работы оформите **systemd** (пример в **`anet-switcher.service`**, пути поправьте под себя) — пошагово в **[docs/manual.md](docs/manual.md)**.
 

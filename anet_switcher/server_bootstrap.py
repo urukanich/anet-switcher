@@ -15,13 +15,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
-from anet_bootstrap_server_template import default_server_toml_bootstrap_template
-from anet_client_placeholders import build_greenfield_client_toml
-from anet_ed25519_keygen import generate_client_keypair, generate_server_signing_keypair
-from anet_server_placeholders import build_server_toml_placeholder_map
-from bootstrap_local_tls import local_generate_quic_tls_pems
-from remote_ssh import run_remote_command, sftp_put_file
-from server_runtime import (
+from anet_switcher.anet_bootstrap_server_template import default_server_toml_bootstrap_template
+from anet_switcher.anet_client_placeholders import build_greenfield_client_toml
+from anet_switcher.anet_ed25519_keygen import generate_client_keypair, generate_server_signing_keypair
+from anet_switcher.anet_server_placeholders import build_server_toml_placeholder_map
+from anet_switcher.bootstrap_local_tls import local_generate_quic_tls_pems
+from anet_switcher.remote_ssh import run_remote_command, sftp_put_file
+from anet_switcher.server_runtime import (
     builtin_compose_yml,
     compose_config_dir,
     compose_dir,
@@ -29,8 +29,8 @@ from server_runtime import (
     docker_compose_cmd,
     remote_server_action,
 )
-from updates import invalidate_github_release_cache, normalize_tag
-from updates_apply import (
+from anet_switcher.updates import invalidate_github_release_cache, normalize_tag
+from anet_switcher.updates_apply import (
     asset_browser_url,
     detect_linux_zip_arch,
     download_to_path,
@@ -53,7 +53,7 @@ def _audit_bootstrap_run(
     out: dict[str, Any],
 ) -> None:
     try:
-        import server_config_db as sdb
+        import anet_switcher.server_config_db as sdb
 
         sdb.append_audit_log(
             cfg,
@@ -183,7 +183,7 @@ def _valid_sqlite_template_name(n: str) -> bool:
 
 
 def _bootstrap_host_allowlisted(cfg: dict, host: str, servers: list[str]) -> bool:
-    from remote_ssh import hosts_from_servers
+    from anet_switcher.remote_ssh import hosts_from_servers
 
     h = (host or "").strip()
     allow = [str(x).strip() for x in (cfg.get("anet_server_bootstrap_host_allowlist") or []) if str(x).strip()]
@@ -268,7 +268,7 @@ def bootstrap_one_host(
     docker_probe = None
     if deploy_runtime == "docker" or if_present in ("skip", "fail"):
         try:
-            from server_runtime import remote_probe_docker
+            from anet_switcher.server_runtime import remote_probe_docker
 
             docker_probe = remote_probe_docker(cfg, host, ssh_port, user, key_path, tmo)
             probe = {**probe, "docker": docker_probe}
@@ -374,7 +374,7 @@ def bootstrap_one_host(
         if db_path_ok:
             if not _valid_sqlite_template_name(tname_db):
                 return {"host": host, "ok": False, "error": f"недопустимое имя шаблона сервера: {tname_db!r}"}
-            import server_config_db as db
+            import anet_switcher.server_config_db as db
 
             db.upsert_template(cfg, tname_db, server_body)
             db.upsert_binding(
@@ -383,7 +383,7 @@ def bootstrap_one_host(
                 tname_db,
                 json.dumps({"anet_listen": anet_listen}, ensure_ascii=False),
             )
-            from server_configure import run_configure
+            from anet_switcher.server_configure import run_configure
 
             conf = run_configure(
                 cfg,
@@ -460,7 +460,7 @@ def bootstrap_one_host(
                     "error": (err or out or "docker compose up failed").strip(),
                 }
             try:
-                from server_config_db import set_host_runtime
+                from anet_switcher.server_config_db import set_host_runtime
 
                 rt_set = set_host_runtime(cfg, host, "docker")
                 if not rt_set.get("ok"):
@@ -515,7 +515,7 @@ def bootstrap_one_host(
             if code != 0:
                 return {"host": host, "ok": False, "error": (err or out or "systemctl start failed").strip()}
             try:
-                from server_config_db import set_host_runtime
+                from anet_switcher.server_config_db import set_host_runtime
 
                 set_host_runtime(cfg, host, "systemd")
             except Exception as e:

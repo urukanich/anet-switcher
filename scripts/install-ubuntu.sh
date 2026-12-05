@@ -43,8 +43,8 @@ EOF
 log() { echo "[install-ubuntu] $*"; }
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-if [[ ! -f "$REPO_ROOT/main.py" ]] || [[ ! -f "$REPO_ROOT/requirements.txt" ]]; then
-  echo "Ожидается клон репозитория: не найдены main.py / requirements.txt рядом с scripts/ (REPO_ROOT=$REPO_ROOT)" >&2
+if [[ ! -f "$REPO_ROOT/main.py" ]] || [[ ! -d "$REPO_ROOT/anet_switcher" ]] || [[ ! -f "$REPO_ROOT/requirements.txt" ]]; then
+  echo "Ожидается клон репозитория: не найдены main.py / anet_switcher/ / requirements.txt рядом с scripts/ (REPO_ROOT=$REPO_ROOT)" >&2
   exit 1
 fi
 

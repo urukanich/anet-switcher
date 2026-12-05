@@ -1,4 +1,4 @@
-from events import changes_client_endpoint, need_switch_for_policy, normalize_failover_policy
+from anet_switcher.events import changes_client_endpoint, need_switch_for_policy, normalize_failover_policy
 
 
 def test_normalize_failover_policy():

@@ -10,12 +10,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import server_config_db as db
-from anet_client_placeholders import ANET_UPSTREAM_CLIENT_TOML_REF
-from anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF, build_server_toml_placeholder_map
-from remote_ssh import run_remote_command, sftp_put_file
-from server_bootstrap import render_placeholders
-from server_runtime import host_server_runtime, remote_server_action, sync_docker_server_toml_cmd
+import anet_switcher.server_config_db as db
+from anet_switcher.anet_client_placeholders import ANET_UPSTREAM_CLIENT_TOML_REF
+from anet_switcher.anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF, build_server_toml_placeholder_map
+from anet_switcher.remote_ssh import run_remote_command, sftp_put_file
+from anet_switcher.server_bootstrap import render_placeholders
+from anet_switcher.server_runtime import host_server_runtime, remote_server_action, sync_docker_server_toml_cmd
 
 log = logging.getLogger("anet-switcher.configure")
 
@@ -128,7 +128,7 @@ def run_configure(
     template_name: для всех хостов этого запуска взять этот шаблон вместо привязки.
     require_hosts_in_servers: для POST /servers/configure — True; внутренний вызов из bootstrap — False, если нода ещё не в servers.
     """
-    from remote_ssh import hosts_from_servers
+    from anet_switcher.remote_ssh import hosts_from_servers
 
     hg = (host_group or "").strip()
     hg_audit = hg or None
@@ -629,7 +629,7 @@ def apply_client_template(
         _audit_apply(o)
         return o
     if dry_run:
-        from checker import analyze_client_toml_text
+        from anet_switcher.checker import analyze_client_toml_text
 
         preview = text if len(text) <= 6000 else text[:6000] + "\n… [обрезано]"
         o = {
@@ -652,7 +652,7 @@ def apply_client_template(
         _audit_apply(o)
         return o
 
-    from checker import (
+    from anet_switcher.checker import (
         analyze_client_toml_text,
         ensure_client_toml_servers,
         read_client_toml,

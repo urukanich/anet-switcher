@@ -6,8 +6,8 @@ import logging
 import shlex
 from pathlib import Path
 
-import server_config_db as db
-from remote_ssh import hosts_from_servers, run_remote_command
+import anet_switcher.server_config_db as db
+from anet_switcher.remote_ssh import hosts_from_servers, run_remote_command
 
 log = logging.getLogger("anet-switcher.config_import")
 
@@ -66,7 +66,7 @@ def import_client_toml_from_path(
     body = path.read_text(encoding="utf-8", errors="replace")
     name = (template_name or "").strip() or "imported-client"
     meta = db.upsert_client_template(cfg, name, body)
-    from checker import analyze_client_toml_text
+    from anet_switcher.checker import analyze_client_toml_text
 
     fmt = analyze_client_toml_text(body)
     return {

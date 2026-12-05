@@ -1,4 +1,4 @@
-from checker import (
+from anet_switcher.checker import (
     client_service_action,
     normalize_client_runtime,
     process_client_action,
@@ -31,8 +31,8 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
         def poll(self):
             return None
 
-    monkeypatch.setattr("checker.subprocess.Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr("checker._pid_looks_like_client", lambda pid, binary: pid > 1)
+    monkeypatch.setattr("anet_switcher.checker.subprocess.Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setattr("anet_switcher.checker._pid_looks_like_client", lambda pid, binary: pid > 1)
     alive = {"4242": True}
 
     def fake_kill(pid, sig=0):
@@ -43,7 +43,7 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
         if sig in (sigmod.SIGTERM, sigmod.SIGKILL):
             alive[str(pid)] = False
 
-    monkeypatch.setattr("checker.os.kill", fake_kill)
+    monkeypatch.setattr("anet_switcher.checker.os.kill", fake_kill)
 
     ok, msg = process_client_action(base_cfg, "start")
     assert ok, msg
@@ -69,7 +69,7 @@ def test_client_service_action_routes_to_systemd(monkeypatch, base_cfg):
         called["action"] = action
         return True, "ok"
 
-    monkeypatch.setattr("checker.systemctl_action", fake_systemctl)
+    monkeypatch.setattr("anet_switcher.checker.systemctl_action", fake_systemctl)
     base_cfg["client_runtime"] = "systemd"
     base_cfg["anet_service_name"] = "anet-client"
     ok, msg = client_service_action(base_cfg, "restart", timeout_sec=5)
@@ -83,6 +83,6 @@ def test_restart_anet_client_accepts_cfg(monkeypatch, base_cfg):
         called.append((action, timeout_sec))
         return True, "ok"
 
-    monkeypatch.setattr("checker.client_service_action", fake_csa)
+    monkeypatch.setattr("anet_switcher.checker.client_service_action", fake_csa)
     ok, _ = restart_anet_client(base_cfg)
     assert ok and called[0][0] == "restart"

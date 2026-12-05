@@ -42,7 +42,8 @@ def configure_event_history(max_n: int) -> None:
 def _ensure_ring_capacity(cfg: dict | None) -> None:
     if not cfg:
         return
-    want = max(0, int(cfg.get("event_history_max") if cfg.get("event_history_max") is not None else 100))
+    raw = cfg.get("event_history_max")
+    want = max(0, int(raw if raw is not None else 100))
     with _lock:
         cur = 0 if _ring.maxlen is None else int(_ring.maxlen)
     if want != cur or want != _history_max:

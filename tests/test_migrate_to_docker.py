@@ -1,4 +1,4 @@
-from migrate_to_docker import run_migrate_to_docker
+from anet_switcher.migrate_to_docker import run_migrate_to_docker
 
 
 def test_migrate_rejects_unknown_host(base_cfg):
@@ -20,8 +20,8 @@ def test_migrate_dry_run_plan(monkeypatch, base_cfg):
     def fake_run(host, port, user, key, cmd, timeout):
         return 0, "DOCKER=1\nBIN=1\nTOML=1\n", ""
 
-    monkeypatch.setattr("migrate_to_docker.run_remote_command", fake_run)
-    monkeypatch.setattr("migrate_to_docker.host_server_runtime", lambda cfg, h: "systemd")
+    monkeypatch.setattr("anet_switcher.migrate_to_docker.run_remote_command", fake_run)
+    monkeypatch.setattr("anet_switcher.migrate_to_docker.host_server_runtime", lambda cfg, h: "systemd")
 
     out = run_migrate_to_docker(base_cfg, ["10.0.0.1"], dry_run=True)
     assert out["ok"] is True

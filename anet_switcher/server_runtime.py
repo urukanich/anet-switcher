@@ -6,7 +6,7 @@ import logging
 import shlex
 from typing import Any
 
-from remote_ssh import run_remote_command, systemd_remote_action
+from anet_switcher.remote_ssh import run_remote_command, systemd_remote_action
 
 log = logging.getLogger("anet-switcher.server-runtime")
 
@@ -27,7 +27,7 @@ def host_server_runtime(cfg: dict, host: str) -> str:
     h = (host or "").strip()
     if h and (cfg.get("anet_server_config_db") or "").strip():
         try:
-            from server_config_db import get_host_runtime
+            from anet_switcher.server_config_db import get_host_runtime
 
             stored = get_host_runtime(cfg, h)
             if stored:

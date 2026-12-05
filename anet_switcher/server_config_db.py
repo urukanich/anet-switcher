@@ -173,7 +173,7 @@ def upsert_template(cfg: dict, name: str, body: str) -> dict[str, Any]:
                 "INSERT INTO server_templates (name, body, updated_at) VALUES (?, ?, ?)",
                 (n, b, now),
             )
-            tid = int(cur.lastrowid)
+            tid = int(cur.lastrowid or 0)
         return {"id": tid, "name": n, "updated_at": now}
 
 
@@ -305,7 +305,7 @@ def upsert_client_template(cfg: dict, name: str, body: str) -> dict[str, Any]:
                 "INSERT INTO client_templates (name, body, updated_at) VALUES (?, ?, ?)",
                 (n, b, now),
             )
-            tid = int(cur.lastrowid)
+            tid = int(cur.lastrowid or 0)
         return {"id": tid, "name": n, "updated_at": now, "kind": "client"}
 
 
@@ -346,7 +346,7 @@ def create_host_group(cfg: dict, name: str) -> dict[str, Any]:
             "INSERT INTO server_host_groups (name, updated_at) VALUES (?, ?)",
             (n, now),
         )
-        return {"id": int(cur.lastrowid), "name": n, "updated_at": now}
+        return {"id": int(cur.lastrowid or 0), "name": n, "updated_at": now}
 
 
 def delete_host_group(cfg: dict, name: str) -> tuple[bool, str | None]:

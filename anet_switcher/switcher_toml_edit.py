@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tomli_w
 
-from config import get_switcher_config_path
+from anet_switcher.config import get_switcher_config_path
 
 
 def append_servers_entry(entry: str) -> dict:

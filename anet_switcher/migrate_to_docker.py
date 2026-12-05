@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from remote_ssh import hosts_from_servers, run_remote_command, sftp_put_file
-from server_config_db import set_host_runtime
-from server_runtime import (
+from anet_switcher.remote_ssh import hosts_from_servers, run_remote_command, sftp_put_file
+from anet_switcher.server_config_db import set_host_runtime
+from anet_switcher.server_runtime import (
     builtin_compose_yml,
     compose_config_dir,
     compose_dir,

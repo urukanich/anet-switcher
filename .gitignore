@@ -6,6 +6,10 @@ venv/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 .python-version.local
 client.toml
 

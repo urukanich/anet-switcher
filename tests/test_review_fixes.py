@@ -1,10 +1,10 @@
 """Регрессии по кодревью: migrate checks, audit sanitize, webhooks, pid, rate-limit XFF."""
 
-from checker import _pid_looks_like_client
-from events import _webhook_url_blocked
-from migrate_to_docker import migrate_one_host
-from rate_limit import _client_key
-from server_configure import _sanitize_audit_results
+from anet_switcher.checker import _pid_looks_like_client
+from anet_switcher.events import _webhook_url_blocked
+from anet_switcher.migrate_to_docker import migrate_one_host
+from anet_switcher.rate_limit import _client_key
+from anet_switcher.server_configure import _sanitize_audit_results
 
 
 def test_pid_refuses_pid1(tmp_path):
@@ -38,8 +38,8 @@ def test_migrate_stop_failure_aborts(monkeypatch, base_cfg):
             return 1, "", "unit busy"
         return 0, "", ""
 
-    monkeypatch.setattr("migrate_to_docker.run_remote_command", fake_run)
-    monkeypatch.setattr("migrate_to_docker.host_server_runtime", lambda cfg, h: "systemd")
+    monkeypatch.setattr("anet_switcher.migrate_to_docker.run_remote_command", fake_run)
+    monkeypatch.setattr("anet_switcher.migrate_to_docker.host_server_runtime", lambda cfg, h: "systemd")
     out = migrate_one_host(base_cfg, "10.0.0.1", dry_run=False)
     assert out["ok"] is False
     assert any(s.get("step") == "stop_systemd" and s.get("ok") is False for s in out.get("steps") or [])

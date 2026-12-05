@@ -21,10 +21,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
-import server_config_db as server_cfg_db
-from api_auth import check_http_api_auth, validate_api_auth_config
-from bandwidth_ssh import attach_bandwidth_to_server_rows
-from checker import (
+import anet_switcher.server_config_db as server_cfg_db
+from anet_switcher.api_auth import check_http_api_auth, validate_api_auth_config
+from anet_switcher.bandwidth_ssh import attach_bandwidth_to_server_rows
+from anet_switcher.checker import (
     check_anet_reachable,
     ensure_client_toml_servers,
     get_egress_ip,
@@ -36,38 +36,38 @@ from checker import (
     restart_anet_client,
     set_client_toml_address,
 )
-from client_stats import build_client_stats_report
-from config import load_config
-from config_import import import_client_toml_from_path, import_server_toml_from_host
-from events import (
+from anet_switcher.client_stats import build_client_stats_report
+from anet_switcher.config import load_config
+from anet_switcher.config_import import import_client_toml_from_path, import_server_toml_from_host
+from anet_switcher.events import (
     changes_client_endpoint,
     configure_event_history,
     list_events,
     need_switch_for_policy,
     normalize_failover_policy,
 )
-from events import (
+from anet_switcher.events import (
     emit as emit_event,
 )
-from events import (
+from anet_switcher.events import (
     history_max as events_history_max,
 )
-from observability import collect_servers_status
-from rate_limit import check_post_rate_limit
-from remote_ssh import (
+from anet_switcher.observability import collect_servers_status
+from anet_switcher.rate_limit import check_post_rate_limit
+from anet_switcher.remote_ssh import (
     command_to_shell_string,
     exec_allowed,
     host_allowed,
     hosts_from_servers,
     run_remote_command,
 )
-from server_bootstrap import run_bootstrap
-from server_configure import apply_client_template, config_status, run_configure
-from server_runtime import host_server_runtime, remote_server_action
-from speed_metrics import build_speed_report, reset_speed_baseline
-from state_persist import load_persistent_state, save_persistent_state
-from updates import build_updates_report
-from updates_apply import (
+from anet_switcher.server_bootstrap import run_bootstrap
+from anet_switcher.server_configure import apply_client_template, config_status, run_configure
+from anet_switcher.server_runtime import host_server_runtime, remote_server_action
+from anet_switcher.speed_metrics import build_speed_report, reset_speed_baseline
+from anet_switcher.state_persist import load_persistent_state, save_persistent_state
+from anet_switcher.updates import build_updates_report
+from anet_switcher.updates_apply import (
     get_apply_status,
     release_apply_slot,
     run_apply,
@@ -906,7 +906,7 @@ def servers_bootstrap_stack(body: ServerBootstrapStackBody):
     Требует **anet_bootstrap_credentials_enabled**, **remote_management_enabled**, **anet_server_bootstrap_enabled**.
     Пароль передавайте только по защищённому каналу (HTTPS / приватная сеть).
     """
-    from server_bootstrap_workspace import run_bootstrap_stack
+    from anet_switcher.server_bootstrap_workspace import run_bootstrap_stack
 
     cfg = load_config()
     ce = _require_bootstrap_credentials_enabled(cfg)
@@ -1201,7 +1201,7 @@ def servers_config_client_templates_upsert(body: ClientConfigTemplateBody):
     if ce:
         return ce
     try:
-        from checker import analyze_client_toml_text
+        from anet_switcher.checker import analyze_client_toml_text
 
         meta = server_cfg_db.upsert_client_template(cfg, body.name, body.body)
         fmt = analyze_client_toml_text(body.body or "")
@@ -1349,7 +1349,7 @@ def servers_migrate_to_docker(body: MigrateToDockerBody = Body(default_factory=M
             status_code=409,
         )
     try:
-        from migrate_to_docker import run_migrate_to_docker
+        from anet_switcher.migrate_to_docker import run_migrate_to_docker
 
         out = run_migrate_to_docker(cfg, body.hosts, dry_run=bool(body.dry_run))
         emit_event(
@@ -1665,7 +1665,8 @@ def switch_next():
     return {"ok": True, "switched_to": next_addr}
 
 
-_WEB_DIST = Path(__file__).resolve().parent / "web" / "dist"
+# UI лежит в корне репозитория (web/dist), не внутри пакета
+_WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 if _WEB_DIST.is_dir():
     _ui_assets = _WEB_DIST / "assets"
     if _ui_assets.is_dir():

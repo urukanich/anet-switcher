@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from checker import parse_address
-from client_stats import read_iface_stats, read_stats_file
+from anet_switcher.checker import parse_address
+from anet_switcher.client_stats import read_iface_stats, read_stats_file
 
 _lock = threading.Lock()
 # ключ источника -> (time.time(), rx_bytes, tx_bytes)

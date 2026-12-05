@@ -16,10 +16,10 @@ from urllib.parse import quote
 
 import httpx
 
-from checker import client_service_action
-from remote_ssh import run_remote_command, sftp_put_file
-from server_runtime import remote_server_action
-from updates import invalidate_github_release_cache, normalize_tag
+from anet_switcher.checker import client_service_action
+from anet_switcher.remote_ssh import run_remote_command, sftp_put_file
+from anet_switcher.server_runtime import remote_server_action
+from anet_switcher.updates import invalidate_github_release_cache, normalize_tag
 
 log = logging.getLogger("anet-switcher.updates_apply")
 
@@ -149,7 +149,7 @@ def start_apply_in_thread(
                     sftp_total=None,
                 )
                 try:
-                    from events import emit as emit_event
+                    from anet_switcher.events import emit as emit_event
 
                     emit_event(
                         "apply",
@@ -180,7 +180,7 @@ def start_apply_in_thread(
                     sftp_total=None,
                 )
                 try:
-                    from events import emit as emit_event
+                    from anet_switcher.events import emit as emit_event
 
                     emit_event(
                         "apply",

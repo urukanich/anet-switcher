@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import pytest
-
-from events import configure_event_history
+from anet_switcher.events import configure_event_history
 
 
 @pytest.fixture
@@ -95,8 +94,8 @@ def _reset_event_ring():
 @pytest.fixture
 def client(base_cfg, monkeypatch):
     """FastAPI TestClient с патчем load_config (без фонового loop: servers=[])."""
-    monkeypatch.setattr("config.load_config", lambda: dict(base_cfg))
-    monkeypatch.setattr("main.load_config", lambda: dict(base_cfg))
+    monkeypatch.setattr("anet_switcher.config.load_config", lambda: dict(base_cfg))
+    monkeypatch.setattr("anet_switcher.main.load_config", lambda: dict(base_cfg))
     from fastapi.testclient import TestClient
 
     import main as main_mod

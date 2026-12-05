@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from checker import parse_address
-from remote_ssh import run_remote_command_bytes
+from anet_switcher.checker import parse_address
+from anet_switcher.remote_ssh import run_remote_command_bytes
 
 
 def bandwidth_probe_ssh(cfg: dict, host: str) -> dict[str, Any]:

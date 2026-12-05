@@ -8,12 +8,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from checker import local_anet_client_install_report
-from config import load_config
-from ssh_password_auth import append_pubkey_to_authorized_keys, load_ssh_pubkey_line
-from switcher_toml_edit import append_servers_entry
-from updates import normalize_tag
-from updates_apply import (
+from anet_switcher.checker import local_anet_client_install_report
+from anet_switcher.config import load_config
+from anet_switcher.ssh_password_auth import append_pubkey_to_authorized_keys, load_ssh_pubkey_line
+from anet_switcher.switcher_toml_edit import append_servers_entry
+from anet_switcher.updates import normalize_tag
+from anet_switcher.updates_apply import (
     fetch_github_release_json,
     install_local_client_from_release_for_bootstrap,
 )

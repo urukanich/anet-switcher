@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from checker import (
+from anet_switcher.checker import (
     canonical_server_endpoint,
     check_anet_reachable,
     check_ssh_banner,
