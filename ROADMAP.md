@@ -7,19 +7,14 @@
 | **Платформа** | Ubuntu Server, **systemd**, один процесс **uvicorn** (`--workers 1`) — см. **docs/manual.md**. |
 | **Установка** | **`scripts/install-ubuntu.sh`** — см. **README** и **docs/manual.md**. |
 | **ANet ≥0.7** | Сделано: `[[servers]]`/`dsn`, frag-handshake, автодописывание блоков, API `host:port`. |
-| **События / failover** | Сделано: webhooks + кольцо + **GET /events**; **`failover_policy`**. |
+| **События / failover** | Сделано: webhooks + кольцо + **GET /events**; **`failover_policy`** (egress + handshake). |
+| **Метрики / обогащение** | Сделано: **`GET /status`**, **`/servers/status`**, **`/client/stats`**, **`/metrics/speed`** — без Unix IPC клиента. |
 | **Docker / UI** | Сделано: fat-container; remote **`server_runtime`** + migrate; кабинет **`/ui/`**. |
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
 
----
-
-## Вне зоны этого репозитория
-
-Зависит от **upstream ANet** — здесь не ведём и не обещаем.
-
-- Метрики через **Unix-socket / IPC** в **anet-client**, фиксированный формат из документации ANet.
+Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
 
 ---
 

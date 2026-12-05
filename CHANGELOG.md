@@ -43,3 +43,4 @@
 ### Changed
 
 - ROADMAP: deb-пакет снят с планов; пункты 2.1 / 3.1 / §6 отмечены сделанными
+- ROADMAP: Unix IPC **anet-client** снят с планов — failover/обогащение уже через egress, handshake, `/proc`/JSON
