@@ -18,6 +18,15 @@ Failover и обогащение API опираются на **egress IP**, **AN
 
 ---
 
+## Качество (в работе)
+
+| # | Тема | Кратко |
+|---|------|--------|
+| Q.1 | **Coverage** | Сейчас floor CI **~38%** / факт **~40%**. Дальше: mocked маршруты **`main`**, handshake/process в **`checker`**, поднять `--cov-fail-under` ступенями. |
+| Q.2 | **SSH-моки** | Фикстуры вместо живого Paramiko: **`remote_ssh`**, **`server_bootstrap`**, **`server_configure`**, **`updates_apply`**, migrate — стабильные unit/API-тесты без нод. |
+
+---
+
 ## Как вести файл
 
 1. Реализовали пункт → описание в **docs/manual.md** / **`switcher.example.toml`** → строку из таблиц выше обновить.
