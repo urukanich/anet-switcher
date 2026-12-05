@@ -435,15 +435,15 @@ class WireGuardProvider(DoubleVpnProvider):
             )
         _priv, server_pub = ensure_server_keys(cfg)
         endpoint, _prof = resolve_client_endpoint(cfg, endpoint_profile)
-        dns = (cfg.get("double_vpn_dns") or "").strip()
+        # Без DNS при AllowedIPs=0.0.0.0/0 мобильные клиенты «подключены», но без интернета по имени.
+        dns = (cfg.get("double_vpn_dns") or "").strip() or "1.1.1.1,8.8.8.8"
         client_addr = _client_interface_address(peer)
         lines = [
             "[Interface]",
             f"PrivateKey = {peer['private_key']}",
             f"Address = {client_addr}",
+            f"DNS = {dns}",
         ]
-        if dns:
-            lines.append(f"DNS = {dns}")
         lines += [
             "",
             "[Peer]",

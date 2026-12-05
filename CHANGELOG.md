@@ -54,3 +54,4 @@
 - ROADMAP: Done-строки (align_egress, migrate); **`api_auth`** = ops; секция «Дальше» D.1–D.3 (DVPN multi-iface/провайдеры, образ свитчера)
 - **`egress_first` / `switcher_full`**: при mismatch, если фактический egress ∈ `servers`, sync endpoint на него (без blind round-robin; soft без restart при живом ANet)
 - Double VPN: MASQUERADE/FORWARD WG→LAN (`eth0`) — иначе `exclude_route_for` ломает клиентов за WG (HA/Sber и т.п.)
+- Double VPN: default **`DNS = 1.1.1.1,8.8.8.8`** в клиентских `.conf`, если `double_vpn_dns` пуст (иначе mobile «connected» без резолва)

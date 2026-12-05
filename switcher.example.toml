@@ -159,7 +159,7 @@ github_download_timeout_sec = 300
 # double_vpn_address = "10.66.0.1/24"             # можно CSV: "10.66.66.1/24,fd42:42:42::1/64"
 # double_vpn_endpoint = "192.168.1.188:64229"      # LAN Endpoint в .conf/QR (?endpoint=lan); при миграции — как у клиентов
 # double_vpn_endpoint_public = "vpn.example.com:64229"  # внешний Endpoint (?endpoint=public). Env: ANET_DOUBLE_VPN_ENDPOINT_PUBLIC
-# double_vpn_dns = "1.1.1.1"                      # можно "192.168.1.179,8.8.8.8"
+# double_vpn_dns = "1.1.1.1,8.8.8.8"               # в клиентский .conf; если пусто — тот же default в коде
 # double_vpn_anet_iface = "anet-client"            # fallback: client_stats_network_iface
 # double_vpn_lan_iface = "eth0"                    # MASQUERADE WG→LAN (для anet exclude_route_for у клиентов WG)
 # double_vpn_db = ""                              # default: <data_dir>/double-vpn.sqlite
