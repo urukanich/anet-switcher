@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Импорт существующих server.toml / client.toml в SQLite (пайплайн «из инфраструктуры»)."""
+
 from __future__ import annotations
 
 import logging

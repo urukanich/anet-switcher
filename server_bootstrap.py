@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 """
 Первичная установка anet-server на ноду по SSH: бинарник из GitHub, anet.tag, server.toml, systemd unit.
 Greenfield: TLS и ключи на машине свитчера; готовый server.toml — в SQLite (**anet_server_config_db**), заливка на ноду через **run_configure** (источник правды — БД).
 Если путь к БД не задан, server.toml отправляется по SFTP как раньше. Свой шаблон — **anet_server_bootstrap_server_toml_template**.
 """
+
 from __future__ import annotations
 
 import json
@@ -348,9 +348,7 @@ def bootstrap_one_host(
             log.warning("bootstrap reinstall: stop на %s: %s", host, e)
 
     try:
-        code, _, e2 = run_remote_command(
-            host, ssh_port, user, key_path, f"mkdir -p {shlex.quote(install_dir)}", tmo
-        )
+        code, _, e2 = run_remote_command(host, ssh_port, user, key_path, f"mkdir -p {shlex.quote(install_dir)}", tmo)
         if code != 0:
             return {"host": host, "ok": False, "error": (e2 or f"mkdir exit {code}").strip()}
 
@@ -425,9 +423,7 @@ def bootstrap_one_host(
                 return {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
 
         if deploy_runtime == "docker":
-            code, out, err = run_remote_command(
-                host, ssh_port, user, key_path, "command -v docker >/dev/null", tmo
-            )
+            code, out, err = run_remote_command(host, ssh_port, user, key_path, "command -v docker >/dev/null", tmo)
             if code != 0:
                 return {
                     "host": host,
@@ -452,9 +448,7 @@ def bootstrap_one_host(
                 tf.write(compose_body)
                 cpath = Path(tf.name)
             try:
-                sftp_put_file(
-                    host, ssh_port, user, key_path, cpath, f"{cdir}/compose.yml", min(tmo, 120.0), mode=0o644
-                )
+                sftp_put_file(host, ssh_port, user, key_path, cpath, f"{cdir}/compose.yml", min(tmo, 120.0), mode=0o644)
             finally:
                 cpath.unlink(missing_ok=True)
             up_cmd = docker_compose_cmd(cfg, "up", "-d", "--pull", "missing")
@@ -553,7 +547,7 @@ def bootstrap_one_host(
                     return {"host": host, "ok": False, "error": f"недопустимое имя шаблона клиента: {cname_db!r}"}
                 db.upsert_client_template(cfg, cname_db, client_body)
                 out["client_template_name"] = cname_db
-            ct_path = Path((cfg.get("client_toml_path") or "./client.toml")).expanduser()
+            ct_path = Path(cfg.get("client_toml_path") or "./client.toml").expanduser()
             ct_path.parent.mkdir(parents=True, exist_ok=True)
             ct_path.write_text(client_body, encoding="utf-8")
             out["client_toml_written"] = str(ct_path)
@@ -659,9 +653,7 @@ def run_bootstrap(
                     bootstrap_client_template_name=bootstrap_client_template_name,
                 )
                 results.append(r)
-                if r.get("http_status") == 409:
-                    overall = False
-                elif not r.get("ok") and not r.get("skipped"):
+                if r.get("http_status") == 409 or not r.get("ok") and not r.get("skipped"):
                     overall = False
             out = {"ok": overall, "tag": tag_name, "results": results, "arch_zip": arch}
             if not dry_run and any(bool(r.get("ok")) and not r.get("skipped") for r in results):

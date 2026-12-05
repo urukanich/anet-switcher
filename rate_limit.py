@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Опциональный лимит числа POST-запросов в минуту на IP (скользящее окно)."""
+
 from __future__ import annotations
 
 import threading

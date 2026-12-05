@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Runtime удалённого anet-server: systemd | docker (per-host + глобальный default)."""
+
 from __future__ import annotations
 
 import logging
@@ -54,10 +54,7 @@ def docker_compose_cmd(cfg: dict, *args: str) -> str:
     cdir = compose_dir(cfg)
     proj = compose_project(cfg)
     yml = f"{cdir}/compose.yml"
-    return (
-        f"docker compose -p {shlex.quote(proj)} -f {shlex.quote(yml)} "
-        + " ".join(shlex.quote(a) for a in args)
-    )
+    return f"docker compose -p {shlex.quote(proj)} -f {shlex.quote(yml)} " + " ".join(shlex.quote(a) for a in args)
 
 
 def remote_server_action(
@@ -89,7 +86,9 @@ def remote_server_action(
     return systemd_remote_action(host, ssh_port, user, key_path, svc, action, timeout)
 
 
-def remote_probe_docker(cfg: dict, host: str, ssh_port: int, user: str, key_path: str | None, timeout: float) -> dict[str, Any]:
+def remote_probe_docker(
+    cfg: dict, host: str, ssh_port: int, user: str, key_path: str | None, timeout: float
+) -> dict[str, Any]:
     """Проверка Docker + compose на ноде."""
     cdir = compose_dir(cfg)
     yml = f"{cdir}/compose.yml"
@@ -167,7 +166,4 @@ def sync_docker_server_toml_cmd(cfg: dict, source_toml: str) -> str:
     cfg_dir = compose_config_dir(cfg)
     dest = docker_server_toml_path(cfg)
     src = (source_toml or "").strip()
-    return (
-        f"mkdir -p {shlex.quote(cfg_dir)} "
-        f"&& cp -a {shlex.quote(src)} {shlex.quote(dest)}"
-    )
+    return f"mkdir -p {shlex.quote(cfg_dir)} && cp -a {shlex.quote(src)} {shlex.quote(dest)}"

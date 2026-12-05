@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 """
 Self-signed TLS для QUIC на машине свитчера (cryptography), без openssl на удалённых нодах.
 Формат PEM как в https://github.com/ZeroTworu/anet/blob/master/contrib/docs/anet.ru.md
 """
+
 from __future__ import annotations
 
 import logging

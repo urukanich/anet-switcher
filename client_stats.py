@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Статистика трафика клиента: JSON-файл и/или счётчики интерфейса через /proc/net/dev (Ubuntu Server)."""
+
 from __future__ import annotations
 
 import json

@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 """
 ANet Switcher — сервис переключения клиента ANet при обрыве VPN (round-robin).
 Основания для переподключения: в первую очередь egress IP ≠ IP сервера;
 handshake ANet — диагностика и запасной критерий, если egress недоступен.
 """
+
 from __future__ import annotations
 
 import json
@@ -11,59 +11,62 @@ import logging
 import sqlite3
 import threading
 import time
-from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Body, FastAPI, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.requests import Request
 from pydantic import BaseModel, Field
+from starlette.requests import Request
 
-from client_stats import build_client_stats_report
+import server_config_db as server_cfg_db
 from api_auth import check_http_api_auth, validate_api_auth_config
-from config import load_config
-from speed_metrics import build_speed_report, reset_speed_baseline
-from observability import collect_servers_status
+from bandwidth_ssh import attach_bandwidth_to_server_rows
 from checker import (
     check_anet_reachable,
-    check_ssh_banner,
+    ensure_client_toml_servers,
     get_egress_ip,
     get_server_ip,
-    local_anet_client_install_report,
-    read_client_toml,
-    set_client_toml_address,
-    ensure_client_toml_servers,
-    client_service_action,
-    restart_anet_client,
-    parse_address,
     host_ports_equal,
+    local_anet_client_install_report,
+    parse_address,
+    read_client_toml,
+    restart_anet_client,
+    set_client_toml_address,
 )
+from client_stats import build_client_stats_report
+from config import load_config
+from config_import import import_client_toml_from_path, import_server_toml_from_host
 from events import (
     changes_client_endpoint,
     configure_event_history,
-    emit as emit_event,
-    history_max as events_history_max,
     list_events,
     need_switch_for_policy,
     normalize_failover_policy,
 )
-from server_runtime import remote_server_action, host_server_runtime, remote_probe_docker
+from events import (
+    emit as emit_event,
+)
+from events import (
+    history_max as events_history_max,
+)
+from observability import collect_servers_status
+from rate_limit import check_post_rate_limit
 from remote_ssh import (
     command_to_shell_string,
     exec_allowed,
     host_allowed,
     hosts_from_servers,
     run_remote_command,
-    systemd_remote_action,
 )
-from state_persist import load_persistent_state, save_persistent_state
-from updates import build_updates_report
-import server_config_db as server_cfg_db
-from config_import import import_client_toml_from_path, import_server_toml_from_host
 from server_bootstrap import run_bootstrap
 from server_configure import apply_client_template, config_status, run_configure
+from server_runtime import host_server_runtime, remote_server_action
+from speed_metrics import build_speed_report, reset_speed_baseline
+from state_persist import load_persistent_state, save_persistent_state
+from updates import build_updates_report
 from updates_apply import (
     get_apply_status,
     release_apply_slot,
@@ -71,8 +74,6 @@ from updates_apply import (
     try_begin_background_apply,
     try_reserve_apply_slot,
 )
-from rate_limit import check_post_rate_limit
-from bandwidth_ssh import attach_bandwidth_to_server_rows
 
 logging.basicConfig(
     level=logging.INFO,
@@ -175,7 +176,7 @@ async def _post_rate_limit_middleware(request: Request, call_next):
 
 # Состояние (заполняется фоновым потоком)
 _state = {
-    "current_server": None,   # str address
+    "current_server": None,  # str address
     "egress_ip": None,
     "server_ip": None,
     "anet_ok": None,
@@ -279,7 +280,9 @@ class HostGroupMembersPutBody(BaseModel):
 
 
 class ClientApplyBody(BaseModel):
-    template_name: str = Field(..., description="Имя записи в client_templates (см. POST /servers/config/client-templates)")
+    template_name: str = Field(
+        ..., description="Имя записи в client_templates (см. POST /servers/config/client-templates)"
+    )
     dry_run: bool = Field(False, description="true: только превью, без записи на диск")
     restart: bool = Field(
         True,
@@ -497,9 +500,7 @@ def _run_check_loop():
 
             egress_ok, egress_ip = get_egress_ip(egress_url, timeout_sec=egress_timeout)
             server_ip = get_server_ip(host) if host else None
-            egress_matches = bool(
-                egress_ok and server_ip and (egress_ip.strip() == server_ip.strip())
-            )
+            egress_matches = bool(egress_ok and server_ip and (egress_ip.strip() == server_ip.strip()))
             policy = normalize_failover_policy(cfg.get("failover_policy"))
             need_switch = need_switch_for_policy(
                 policy,
@@ -1125,9 +1126,7 @@ def servers_config_bindings_upsert(body: ConfigBindingBody):
     if ce:
         return ce
     try:
-        server_cfg_db.upsert_binding(
-            cfg, body.host, body.template_name, _binding_overrides_json(body.overrides)
-        )
+        server_cfg_db.upsert_binding(cfg, body.host, body.template_name, _binding_overrides_json(body.overrides))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     return {"ok": True, "host": body.host}
@@ -1394,14 +1393,16 @@ def servers_batch_restart(body: BatchRestartBody = Body(default_factory=BatchRes
             code, out, err_txt = remote_server_action(
                 cfg, h, "restart", ssh_port=ssh_port, user=user, key_path=key_path, timeout=timeout
             )
-            results.append({
-                "host": h,
-                "ok": code == 0,
-                "exit_code": code,
-                "stdout": out,
-                "stderr": err_txt,
-                "runtime": host_server_runtime(cfg, h),
-            })
+            results.append(
+                {
+                    "host": h,
+                    "ok": code == 0,
+                    "exit_code": code,
+                    "stdout": out,
+                    "stderr": err_txt,
+                    "runtime": host_server_runtime(cfg, h),
+                }
+            )
         except Exception as e:
             log.warning("SSH restart %s: %s", h, e)
             results.append({"host": h, "ok": False, "exit_code": -1, "stdout": "", "stderr": str(e)})
@@ -1577,8 +1578,8 @@ def status(
     s["single_server"] = len(servers) == 1
     s["can_switch"] = len(servers) > 1 and changes_client_endpoint(policy)
     s["failover_policy"] = policy
-    s["client_runtime"] = (cfg.get("client_runtime") or "systemd")
-    s["server_runtime"] = (cfg.get("server_runtime") or "systemd")
+    s["client_runtime"] = cfg.get("client_runtime") or "systemd"
+    s["server_runtime"] = cfg.get("server_runtime") or "systemd"
     s["local_anet_client"] = local_anet_client_install_report(cfg)
     if include_speed:
         s["speed"] = build_speed_report(cfg)
@@ -1594,9 +1595,7 @@ def events_list(
     return {
         "events": list_events(limit=limit),
         "history_max": events_history_max(),
-        "webhook_urls_configured": len(
-            [u for u in (cfg.get("event_webhook_urls") or []) if u and str(u).strip()]
-        ),
+        "webhook_urls_configured": len([u for u in (cfg.get("event_webhook_urls") or []) if u and str(u).strip()]),
     }
 
 
@@ -1606,7 +1605,6 @@ def switch_next():
     cfg = load_config()
     servers = list(cfg.get("servers") or [])
     client_toml = Path(cfg["client_toml_path"])
-    service_name = cfg["anet_service_name"]
     policy = normalize_failover_policy(cfg.get("failover_policy"))
 
     if not changes_client_endpoint(policy):
@@ -1688,6 +1686,7 @@ if _WEB_DIST.is_dir():
 
 if __name__ == "__main__":
     import uvicorn
+
     cfg = load_config()
     uvicorn.run(
         "main:app",

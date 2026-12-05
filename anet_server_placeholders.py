@@ -1,18 +1,16 @@
-# -*- coding: utf-8 -*-
 """
 Плейсхолдеры и минимальный server.toml в формате upstream ANet (anet-server).
 
 Источник схемы: https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs
 (секции [network], [server], [crypto], [authentication], [stealth]; [quic_transport] опущен — дефолты в бинарнике).
 """
+
 from __future__ import annotations
 
 import re
 from typing import Any
 
-ANET_UPSTREAM_CONFIG_REF = (
-    "https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs"
-)
+ANET_UPSTREAM_CONFIG_REF = "https://github.com/ZeroTworu/anet/blob/master/anet-server/src/config.rs"
 
 
 def default_server_toml_template() -> str:

@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
 """Централизованная заливка server.toml по шаблонам из SQLite (POST /servers/configure);
 локальная запись client.toml с хоста свитчера из SQLite (POST /servers/config/apply-client)."""
+
 from __future__ import annotations
 
 import json
@@ -14,8 +14,8 @@ import server_config_db as db
 from anet_client_placeholders import ANET_UPSTREAM_CLIENT_TOML_REF
 from anet_server_placeholders import ANET_UPSTREAM_CONFIG_REF, build_server_toml_placeholder_map
 from remote_ssh import run_remote_command, sftp_put_file
-from server_runtime import host_server_runtime, remote_server_action, sync_docker_server_toml_cmd
 from server_bootstrap import render_placeholders
+from server_runtime import host_server_runtime, remote_server_action, sync_docker_server_toml_cmd
 
 log = logging.getLogger("anet-switcher.configure")
 
@@ -376,13 +376,11 @@ def run_configure(
     key_path = cfg.get("ssh_key_path")
     timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
     tmo = min(timeout, 300.0)
-    svc = (cfg.get("anet_server_service_name") or "anet-server").strip()
 
     results: list[dict[str, Any]] = []
     overall = True
 
     for host in target_hosts:
-        row = None
         if template_name and str(template_name).strip():
             t = db.get_template(cfg, str(template_name).strip())
             if not t:
@@ -395,7 +393,9 @@ def run_configure(
         else:
             b = db.get_binding(cfg, host)
             if not b:
-                results.append({"host": host, "ok": False, "error": "нет привязки для хоста (задайте template_name в теле)"})
+                results.append(
+                    {"host": host, "ok": False, "error": "нет привязки для хоста (задайте template_name в теле)"}
+                )
                 overall = False
                 continue
             template_body = b["template_body"]
@@ -486,9 +486,7 @@ def run_configure(
 
         if code != 0:
             run_remote_command(host, ssh_port, user, key_path, f"rm -f {new_q}", tmo)
-            results.append(
-                {"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()}
-            )
+            results.append({"host": host, "ok": False, "error": (err or out or f"mv server.toml exit {code}").strip()})
             overall = False
             continue
 
@@ -625,7 +623,7 @@ def apply_client_template(
         o = {"ok": False, "error": str(e), "template_name": name}
         _audit_apply(o)
         return o
-    ct_path = Path((cfg.get("client_toml_path") or "")).expanduser()
+    ct_path = Path(cfg.get("client_toml_path") or "").expanduser()
     if not str(ct_path):
         o = {"ok": False, "error": "не задан client_toml_path в конфиге", "template_name": name}
         _audit_apply(o)

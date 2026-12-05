@@ -1,10 +1,10 @@
-# -*- coding: utf-8 -*-
 """Общие фикстуры: изолированный конфиг без фонового check-loop (servers=[])."""
+
 from __future__ import annotations
 
 import pytest
 
-from events import configure_event_history, emit, list_events
+from events import configure_event_history
 
 
 @pytest.fixture
@@ -41,7 +41,6 @@ def base_cfg(tmp_path):
         "anet_server_install_dir": str(tmp_path / "server"),
         "anet_server_version_file": str(tmp_path / "server" / "anet.tag"),
         "updates_apply_enabled": False,
-        "anet_client_install_dir": str(tmp_path),
         "anet_server_binary_name": "anet-server",
         "anet_server_bootstrap_enabled": False,
         "anet_bootstrap_credentials_enabled": False,
@@ -99,6 +98,7 @@ def client(base_cfg, monkeypatch):
     monkeypatch.setattr("config.load_config", lambda: dict(base_cfg))
     monkeypatch.setattr("main.load_config", lambda: dict(base_cfg))
     from fastapi.testclient import TestClient
+
     import main as main_mod
 
     with TestClient(main_mod.app) as c:

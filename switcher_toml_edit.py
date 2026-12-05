@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Безопасное добавление записи в servers[] в switcher.toml (tomllib + tomli_w)."""
+
 from __future__ import annotations
 
 import tomli_w

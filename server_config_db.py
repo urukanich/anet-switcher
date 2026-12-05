@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """SQLite: шаблоны server.toml / client.toml, привязки host → шаблон сервера, импорт из инфраструктуры."""
+
 from __future__ import annotations
 
 import json
@@ -139,9 +139,7 @@ def connect(cfg: dict) -> Iterator[sqlite3.Connection]:
 
 def list_templates(cfg: dict) -> list[dict[str, Any]]:
     with connect(cfg) as conn:
-        cur = conn.execute(
-            "SELECT id, name, length(body) AS body_len, updated_at FROM server_templates ORDER BY name"
-        )
+        cur = conn.execute("SELECT id, name, length(body) AS body_len, updated_at FROM server_templates ORDER BY name")
         return [dict(r) for r in cur.fetchall()]
 
 
@@ -273,9 +271,7 @@ def delete_binding(cfg: dict, host: str) -> bool:
 
 def list_client_templates(cfg: dict) -> list[dict[str, Any]]:
     with connect(cfg) as conn:
-        cur = conn.execute(
-            "SELECT id, name, length(body) AS body_len, updated_at FROM client_templates ORDER BY name"
-        )
+        cur = conn.execute("SELECT id, name, length(body) AS body_len, updated_at FROM client_templates ORDER BY name")
         return [dict(r) for r in cur.fetchall()]
 
 

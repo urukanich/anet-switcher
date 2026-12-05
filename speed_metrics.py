@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Скорость по туннелю (производная rx/tx) и опционально TCP-connect до серверов из конфига."""
+
 from __future__ import annotations
 
 import socket
@@ -55,9 +55,7 @@ def _compute_delta(
                 merged["ready"] = True
                 merged["note"] = f"кэш (прошло {dt:.1f} с < {min_interval} с)"
                 return merged
-            out["detail"] = (
-                f"интервал {dt:.1f} с меньше client_stats_speed_min_interval_sec={min_interval}"
-            )
+            out["detail"] = f"интервал {dt:.1f} с меньше client_stats_speed_min_interval_sec={min_interval}"
             return out
 
         drx = rx - prx
@@ -141,9 +139,7 @@ def build_speed_report(cfg: dict) -> dict[str, Any]:
     if has_speed_source:
         out["ok"] = True
     elif not iface and not fp:
-        out["errors"].append(
-            "задайте client_stats_network_iface и/или client_stats_file (как для GET /client/stats)"
-        )
+        out["errors"].append("задайте client_stats_network_iface и/или client_stats_file (как для GET /client/stats)")
 
     if cfg.get("speed_include_server_tcp_rtt"):
         timeout = float(max(0.5, cfg.get("speed_tcp_connect_timeout_sec") or 2.0))

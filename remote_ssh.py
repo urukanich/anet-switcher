@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Удалённое выполнение команд по SSH (управление ANet-серверами)."""
+
 from __future__ import annotations
 
 import logging

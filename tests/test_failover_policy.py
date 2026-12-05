@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from events import changes_client_endpoint, need_switch_for_policy, normalize_failover_policy
 
 

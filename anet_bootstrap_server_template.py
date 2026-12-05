@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 """
 Встроенный server.toml для POST /servers/bootstrap (формат как contrib/config/server.toml).
 Плейсхолдеры: сеть, bind, PEM QUIC, server_signing_key, allowed_clients_toml, auth_server_token.
 """
+
 from __future__ import annotations
 
 from textwrap import dedent
@@ -69,10 +69,4 @@ def default_server_toml_bootstrap_template() -> str:
         max_mtu = 1500
         '''
     ).strip()
-    return (
-        head
-        + "\n{quic_cert_pem}\n"
-        + between_close_open
-        + "\n{quic_key_pem}\n"
-        + tail
-    )
+    return head + "\n{quic_cert_pem}\n" + between_close_open + "\n{quic_key_pem}\n" + tail

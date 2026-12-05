@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Одноразовая выдача SSH-ключа на ноду по паролю (аналог ssh-copy-id)."""
+
 from __future__ import annotations
 
 import logging
@@ -45,7 +45,7 @@ def append_pubkey_to_authorized_keys(
         banner_timeout=15,
     )
     try:
-        stdin, stdout, stderr = client.exec_command("printf %s \"$HOME\"", timeout=15)
+        stdin, stdout, stderr = client.exec_command('printf %s "$HOME"', timeout=15)
         home = (stdout.read().decode("utf-8", errors="replace") or "").strip() or (
             "/root" if u == "root" else f"/home/{u}"
         )
@@ -55,7 +55,7 @@ def append_pubkey_to_authorized_keys(
             try:
                 with sftp.open(ak, "r") as rf:
                     existing = rf.read().decode("utf-8", errors="replace")
-            except (IOError, OSError, FileNotFoundError):
+            except (OSError, FileNotFoundError):
                 existing = ""
             lines = [ln.strip() for ln in existing.splitlines() if ln.strip()]
             new_line = pub.rstrip("\n")

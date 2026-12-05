@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Персистентность switches_count, last_switch_at и опциональной истории переключений (JSON)."""
+
 from __future__ import annotations
 
 import json

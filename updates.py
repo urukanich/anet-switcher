@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Проверка обновлений ANet: тег в файле рядом с бинарником vs последний релиз на GitHub.
 
@@ -8,6 +7,7 @@
 вокруг замены бинарника и тега. Конфиги (server.toml, client.toml и т.д.) этим модулем не изменяются;
 POST /updates/apply (updates_apply.py) обновляет только бинарники и файл тега, не трогая конфигурацию.
 """
+
 from __future__ import annotations
 
 import logging
@@ -260,28 +260,32 @@ def build_updates_report(cfg: dict, *, diagnostics: bool = False) -> dict:
         out["servers"] = []
     elif not server_file:
         for h in hosts:
-            out["servers"].append({
-                "host": h,
-                "configured": False,
-                "version_file": None,
-                "local_tag": None,
-                "latest_tag": latest,
-                "update_required": None,
-                "detail": "не задан anet_server_version_file",
-                "skipped": True,
-            })
+            out["servers"].append(
+                {
+                    "host": h,
+                    "configured": False,
+                    "version_file": None,
+                    "local_tag": None,
+                    "latest_tag": latest,
+                    "update_required": None,
+                    "detail": "не задан anet_server_version_file",
+                    "skipped": True,
+                }
+            )
     elif not cfg.get("remote_management_enabled"):
         for h in hosts:
-            out["servers"].append({
-                "host": h,
-                "configured": True,
-                "version_file": server_file,
-                "local_tag": None,
-                "latest_tag": latest,
-                "update_required": None,
-                "detail": "remote_management_enabled=false, проверка по SSH отключена",
-                "skipped": True,
-            })
+            out["servers"].append(
+                {
+                    "host": h,
+                    "configured": True,
+                    "version_file": server_file,
+                    "local_tag": None,
+                    "latest_tag": latest,
+                    "update_required": None,
+                    "detail": "remote_management_enabled=false, проверка по SSH отключена",
+                    "skipped": True,
+                }
+            )
     else:
         ssh_port = int(cfg.get("ssh_port", 22))
         user = cfg.get("ssh_remote_user") or "root"
@@ -289,9 +293,7 @@ def build_updates_report(cfg: dict, *, diagnostics: bool = False) -> dict:
         exec_timeout = float(max(5, cfg.get("ssh_exec_timeout_sec", 120)))
         for h in hosts:
             t_cat = time.perf_counter()
-            local, err = read_remote_tag_file(
-                h, ssh_port, user, key_path, server_file, min(exec_timeout, 60.0)
-            )
+            local, err = read_remote_tag_file(h, ssh_port, user, key_path, server_file, min(exec_timeout, 60.0))
             cat_ms = int((time.perf_counter() - t_cat) * 1000)
             if err:
                 row = {

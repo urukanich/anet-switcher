@@ -1,7 +1,5 @@
-# -*- coding: utf-8 -*-
 from server_runtime import (
     builtin_compose_yml,
-    compose_dir,
     docker_compose_cmd,
     host_server_runtime,
     normalize_server_runtime,

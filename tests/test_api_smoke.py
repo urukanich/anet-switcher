@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """API smoke через TestClient (без реального VPN/SSH)."""
 
 

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from migrate_to_docker import run_migrate_to_docker
 
 

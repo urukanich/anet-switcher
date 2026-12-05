@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 """
 Проверки для переключения: доступность ANet (handshake), совпадение egress IP с сервером.
 Обновление client.toml и перезапуск anet-client.
 """
+
 from __future__ import annotations
 
 import base64
@@ -12,7 +12,6 @@ import re
 import signal
 import socket
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -56,14 +55,16 @@ def _ed25519_sign_and_pubkey(private_key_b64: str):
     if len(raw) != 32:
         raise ValueError("Ed25519 private key must be 32 bytes")
     try:
-        from nacl.signing import SigningKey
         from nacl.encoding import RawEncoder
+        from nacl.signing import SigningKey
+
         sk = SigningKey(raw)
         return sk.verify_key.encode(encoder=RawEncoder), sk
     except ImportError:
         pass
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
     sk = Ed25519PrivateKey.from_private_bytes(raw)
     pub = sk.public_key()
     return pub.public_bytes(Encoding.Raw, PublicFormat.Raw), sk
@@ -79,12 +80,14 @@ def _sign_dh_key(signing_key, dh_pub: bytes) -> bytes:
 def _x25519_ephemeral() -> tuple[bytes, bytes]:
     try:
         from nacl.public import PrivateKey
+
         priv = PrivateKey.generate()
         return bytes(priv), bytes(priv.public_key)
     except Exception:
         pass
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
     priv = X25519PrivateKey.generate()
     pub = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     return priv.private_bytes_raw(), pub
@@ -115,8 +118,8 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
     if ChaCha20Poly1305 is None:
         return False, "нет cryptography"
 
-    server_pub_b64 = (keys.get("server_pub_key") or "").strip().strip('"\'')
-    private_key_b64 = (keys.get("private_key") or "").strip().strip('"\'')
+    server_pub_b64 = (keys.get("server_pub_key") or "").strip().strip("\"'")
+    private_key_b64 = (keys.get("private_key") or "").strip().strip("\"'")
     if not server_pub_b64 or not private_key_b64:
         return False, "нет ключей"
 
@@ -142,6 +145,7 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
     msg_bytes = _encode_dh_client_exchange(ephem_pub, signed_dh, client_pub_bytes)
     key = _handshake_cipher_key(server_pub_bytes)
     import os
+
     nonce = os.urandom(NONCE_LEN)
     cipher = ChaCha20Poly1305(key)
     ciphertext = cipher.encrypt(nonce, msg_bytes, None)
@@ -153,7 +157,7 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
         sock.settimeout(UDP_TIMEOUT)
         sock.sendto(packet, (host, port))
         data = sock.recv(65535)
-    except socket.timeout:
+    except TimeoutError:
         return False, "таймаут"
     except (socket.gaierror, OSError) as e:
         return False, str(e)
@@ -180,6 +184,7 @@ def get_egress_ip(url: str, timeout_sec: float = 10.0) -> tuple[bool, str]:
     """Возвращает (успех, текущий внешний IP или сообщение об ошибке)."""
     try:
         import httpx
+
         r = httpx.get(url, timeout=timeout_sec)
         r.raise_for_status()
         return True, (r.text or "").strip()
@@ -334,7 +339,7 @@ def check_ssh_banner(
             prev = _ssh_banner_preview(data) if banner_preview else None
             return True, "OK", prev
         return False, "не SSH (нет баннера)", None
-    except socket.timeout:
+    except TimeoutError:
         return False, "таймаут", None
     except socket.gaierror as e:
         return False, f"DNS/адрес: {e}", None
@@ -530,9 +535,7 @@ def analyze_client_toml_text(text: str) -> dict:
     Не отвергает legacy: только флаги и warnings (обратная совместимость).
     """
     has_servers = _client_toml_has_servers_dsn(text or "")
-    has_legacy = bool(
-        re.search(r'^\s*address\s*=\s*["\'][^"\']+["\']', text or "", re.MULTILINE)
-    )
+    has_legacy = bool(re.search(r'^\s*address\s*=\s*["\'][^"\']+["\']', text or "", re.MULTILINE))
     warnings: list[str] = []
     if not has_servers:
         warnings.append(
@@ -726,14 +729,11 @@ def set_client_toml_address(
             active=new_address,
             dsn_scheme=dsn_scheme,
         )
-        if not ens.get("ok") and not re.search(
-            r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE
-        ):
+        if not ens.get("ok") and not re.search(r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE):
             return False
         text = path.read_text(encoding="utf-8", errors="replace")
 
     original = text
-    changed = False
     servers_ok = False
 
     blocks = _iter_servers_blocks(text)
@@ -751,7 +751,6 @@ def set_client_toml_address(
             order = [match_i] + [i for i in range(len(blocks)) if i != match_i]
             middle = "".join(blocks[i][2] for i in order)
             text = "".join(lines[:first_start]) + middle + "".join(lines[last_end:])
-            changed = True
             servers_ok = True
         elif match_i == 0:
             servers_ok = True
@@ -776,13 +775,10 @@ def set_client_toml_address(
             if n:
                 b0_end = blocks[0][1]
                 text = "".join(lines[:first_start]) + new_block + "".join(lines[b0_end:])
-                changed = True
                 servers_ok = True
 
     # legacy [main] address — если ключ есть в файле
-    has_legacy_address = bool(
-        re.search(r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE)
-    )
+    has_legacy_address = bool(re.search(r'^\s*address\s*=\s*["\'][^"\']*["\']', text, re.MULTILINE))
     if has_legacy_address:
         new_text, n = re.subn(
             r'^(\s*address\s*=\s*)["\'][^"\']*["\']',
@@ -792,8 +788,6 @@ def set_client_toml_address(
             flags=re.MULTILINE,
         )
         if n:
-            if new_text != text:
-                changed = True
             text = new_text
             servers_ok = True
 
@@ -1018,7 +1012,7 @@ def local_anet_client_install_report(cfg: dict) -> dict:
     install_dir = Path((cfg.get("anet_client_install_dir") or "").strip() or "/opt/anet-client").expanduser()
     bin_name = (cfg.get("anet_client_binary_name") or "anet-client").strip()
     bin_path = install_dir / bin_name
-    ctp = Path((cfg.get("client_toml_path") or "")).expanduser()
+    ctp = Path(cfg.get("client_toml_path") or "").expanduser()
     vf_raw = (cfg.get("anet_client_version_file") or "").strip()
     vf_path = Path(vf_raw).expanduser() if vf_raw else None
     ssh_kp = (cfg.get("ssh_key_path") or "").strip()

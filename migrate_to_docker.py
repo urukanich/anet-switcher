@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Миграция удалённого anet-server с systemd на Docker Compose."""
+
 from __future__ import annotations
 
 import logging
@@ -88,7 +88,7 @@ def migrate_one_host(cfg: dict, host: str, *, dry_run: bool = False) -> dict[str
             f"&& cp -a {shlex.quote(remote_toml)} {shlex.quote(backup_root + '/')} "
             f"&& cp -a {shlex.quote(remote_bin)} {shlex.quote(backup_root + '/')} "
             f"&& UNIT=/etc/systemd/system/{svc}.service; "
-            f"if [ -f \"$UNIT\" ]; then cp -a \"$UNIT\" {shlex.quote(backup_root + '/')}; fi"
+            f'if [ -f "$UNIT" ]; then cp -a "$UNIT" {shlex.quote(backup_root + "/")}; fi'
         )
         code, out, err = run_remote_command(h, ssh_port, user, key_path, bak, tmo)
         step("backup", ok=code == 0, exit_code=code, path=backup_root)
@@ -100,9 +100,7 @@ def migrate_one_host(cfg: dict, host: str, *, dry_run: bool = False) -> dict[str
                 "steps": steps,
             }
 
-        code, out, err = run_remote_command(
-            h, ssh_port, user, key_path, f"systemctl stop {shlex.quote(svc)}", tmo
-        )
+        code, out, err = run_remote_command(h, ssh_port, user, key_path, f"systemctl stop {shlex.quote(svc)}", tmo)
         step("stop_systemd", ok=code == 0, exit_code=code, stderr=(err or "")[:300])
         if code != 0:
             return {
@@ -127,9 +125,7 @@ def migrate_one_host(cfg: dict, host: str, *, dry_run: bool = False) -> dict[str
             tf.write(compose_body)
             local_c = Path(tf.name)
         try:
-            sftp_put_file(
-                h, ssh_port, user, key_path, local_c, f"{cdir}/compose.yml", min(tmo, 120.0), mode=0o644
-            )
+            sftp_put_file(h, ssh_port, user, key_path, local_c, f"{cdir}/compose.yml", min(tmo, 120.0), mode=0o644)
         finally:
             local_c.unlink(missing_ok=True)
         step("compose_uploaded", path=f"{cdir}/compose.yml")

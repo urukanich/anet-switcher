@@ -265,15 +265,20 @@ sudo systemctl start anet-switcher
 
 Свитчер должен запускаться **после** `anet-client` (в unit указано `After=anet-client.service`). Для перезапуска anet-client сервис должен иметь права на `systemctl restart anet-client` (в примере unit — запуск от root).
 
-## Тесты
+## Тесты и качество кода
+
+Предпочтительно **[uv](https://docs.astral.sh/uv/)**:
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-pytest
+uv sync --group dev
+uv run ruff check .
+uv run ruff format .
+uv run pytest
 ```
 
-Покрывают события, `failover_policy`, `client_runtime` / `server_runtime`, dry-run migrate и API smoke (`/health`, `/status`, `/events`, `/switch` при `client_native`).
+Без uv: `pip install -r requirements.txt -r requirements-dev.txt && pytest` (пинны экспортируются из **`pyproject.toml`** / **`uv.lock`**).
+
+Покрывают события, `failover_policy`, `client_runtime` / `server_runtime`, dry-run migrate и API smoke. CI — **`.github/workflows/ci.yml`**.
 
 ## Docker
 

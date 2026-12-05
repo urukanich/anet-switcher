@@ -1,9 +1,10 @@
-# -*- coding: utf-8 -*-
 """Конфигурация ANet Switcher из переменных окружения и/или TOML."""
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
+
 
 def _default_config_path() -> Path:
     """Путь к switcher.toml: env ANET_SWITCHER_CONFIG, иначе текущая папка, иначе папка скрипта, иначе /opt."""
@@ -45,23 +46,14 @@ def load_config() -> dict:
     raw: dict = {
         "client_toml_path": os.environ.get("ANET_CLIENT_TOML", "/opt/anet-client/client.toml"),
         "anet_service_name": os.environ.get("ANET_SERVICE_NAME", "anet-client"),
-        "client_runtime": (
-            os.environ.get("ANET_CLIENT_RUNTIME", "systemd").strip().lower() or "systemd"
-        ),
+        "client_runtime": (os.environ.get("ANET_CLIENT_RUNTIME", "systemd").strip().lower() or "systemd"),
         "anet_client_pid_file": os.environ.get("ANET_CLIENT_PID_FILE", "/var/run/anet-client.pid").strip(),
-        "server_runtime": (
-            os.environ.get("ANET_SERVER_RUNTIME", "systemd").strip().lower() or "systemd"
-        ),
-        "anet_server_compose_dir": (
-            os.environ.get("ANET_SERVER_COMPOSE_DIR", "").strip()
-            or ""
-        ),
+        "server_runtime": (os.environ.get("ANET_SERVER_RUNTIME", "systemd").strip().lower() or "systemd"),
+        "anet_server_compose_dir": (os.environ.get("ANET_SERVER_COMPOSE_DIR", "").strip() or ""),
         "anet_server_docker_project": os.environ.get("ANET_SERVER_DOCKER_PROJECT", "anet-server").strip()
         or "anet-server",
         "servers": [],  # list of "host:port" или "quic://host:port" (API всё равно host:port)
-        "client_toml_dsn_scheme": (
-            os.environ.get("ANET_CLIENT_DSN_SCHEME", "quic").strip() or "quic"
-        ),
+        "client_toml_dsn_scheme": (os.environ.get("ANET_CLIENT_DSN_SCHEME", "quic").strip() or "quic"),
         "check_interval_sec": int(os.environ.get("ANET_SWITCHER_INTERVAL", "60")),
         "egress_check_url": os.environ.get("ANET_EGRESS_URL", "https://api.ipify.org"),
         "egress_check_timeout_sec": int(os.environ.get("ANET_EGRESS_TIMEOUT", "10")),
@@ -80,7 +72,9 @@ def load_config() -> dict:
         # На удалённых серверах: каталог установки (бинарник anet-server и anet.tag после развёртывания)
         "anet_server_install_dir": (os.environ.get("ANET_SERVER_INSTALL_DIR") or "/root/server").strip().rstrip("/"),
         "updates_apply_enabled": os.environ.get("ANET_UPDATES_APPLY", "").lower() in ("1", "true", "yes"),
-        "anet_client_install_dir": (os.environ.get("ANET_CLIENT_INSTALL_DIR") or "/opt/anet-client").strip().rstrip("/"),
+        "anet_client_install_dir": (os.environ.get("ANET_CLIENT_INSTALL_DIR") or "/opt/anet-client")
+        .strip()
+        .rstrip("/"),
         "anet_client_binary_name": os.environ.get("ANET_CLIENT_BINARY", "anet-client").strip(),
         "anet_server_binary_name": os.environ.get("ANET_SERVER_BINARY", "anet-server").strip(),
         "anet_server_bootstrap_enabled": os.environ.get("ANET_SERVER_BOOTSTRAP", "").lower() in ("1", "true", "yes"),
@@ -89,7 +83,9 @@ def load_config() -> dict:
         "anet_server_bootstrap_host_allowlist": [],
         "anet_server_bootstrap_server_toml_template": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_TEMPLATE", "").strip(),
         "anet_server_bootstrap_unit_template": os.environ.get("ANET_BOOTSTRAP_UNIT_TEMPLATE", "").strip(),
-        "anet_server_bootstrap_server_toml_name": os.environ.get("ANET_BOOTSTRAP_SERVER_TOML_NAME", "server.toml").strip(),
+        "anet_server_bootstrap_server_toml_name": os.environ.get(
+            "ANET_BOOTSTRAP_SERVER_TOML_NAME", "server.toml"
+        ).strip(),
         "anet_server_configure_enabled": os.environ.get("ANET_SERVER_CONFIGURE", "").lower() in ("1", "true", "yes"),
         "anet_server_config_db": os.environ.get("ANET_SERVER_CONFIG_DB", "").strip(),
         "github_download_timeout_sec": int(os.environ.get("ANET_GITHUB_DOWNLOAD_TIMEOUT", "300")),
@@ -101,8 +97,7 @@ def load_config() -> dict:
         "client_stats_file": os.environ.get("ANET_CLIENT_STATS_FILE", "").strip(),
         "client_stats_network_iface": os.environ.get("ANET_CLIENT_STATS_IFACE", "").strip(),
         "client_stats_speed_min_interval_sec": int(os.environ.get("ANET_SPEED_MIN_INTERVAL", "8")),
-        "speed_include_server_tcp_rtt": os.environ.get("ANET_SPEED_SERVER_RTT", "").lower()
-        in ("1", "true", "yes"),
+        "speed_include_server_tcp_rtt": os.environ.get("ANET_SPEED_SERVER_RTT", "").lower() in ("1", "true", "yes"),
         "speed_tcp_connect_timeout_sec": float(os.environ.get("ANET_SPEED_TCP_TIMEOUT", "2")),
         "api_auth_enabled": os.environ.get("ANET_API_AUTH", "").lower() in ("1", "true", "yes"),
         "api_bearer_token": os.environ.get("ANET_API_BEARER_TOKEN", "").strip(),
@@ -113,11 +108,8 @@ def load_config() -> dict:
         "observability_bandwidth_probe_megabytes": 4,
         "observability_bandwidth_ssh_timeout_sec": 120.0,
         "api_post_rate_limit_per_minute": int(os.environ.get("ANET_POST_RATE_LIMIT", "0")),
-        "api_trust_x_forwarded_for": os.environ.get("ANET_TRUST_X_FORWARDED_FOR", "").lower()
-        in ("1", "true", "yes"),
-        "failover_policy": (
-            os.environ.get("ANET_FAILOVER_POLICY", "egress_first").strip().lower() or "egress_first"
-        ),
+        "api_trust_x_forwarded_for": os.environ.get("ANET_TRUST_X_FORWARDED_FOR", "").lower() in ("1", "true", "yes"),
+        "failover_policy": (os.environ.get("ANET_FAILOVER_POLICY", "egress_first").strip().lower() or "egress_first"),
         "event_webhook_urls": [],
         "event_webhook_timeout_sec": float(os.environ.get("ANET_EVENT_WEBHOOK_TIMEOUT", "5")),
         "event_history_max": int(os.environ.get("ANET_EVENT_HISTORY_MAX", "100")),
@@ -287,9 +279,7 @@ def load_config() -> dict:
     if "failover_policy" in data and str(data["failover_policy"]).strip():
         raw["failover_policy"] = str(data["failover_policy"]).strip().lower()
     if "event_webhook_urls" in data and data["event_webhook_urls"] is not None:
-        raw["event_webhook_urls"] = [
-            str(u).strip() for u in data["event_webhook_urls"] if u and str(u).strip()
-        ]
+        raw["event_webhook_urls"] = [str(u).strip() for u in data["event_webhook_urls"] if u and str(u).strip()]
     if "event_webhook_timeout_sec" in data:
         raw["event_webhook_timeout_sec"] = float(data["event_webhook_timeout_sec"])
     if "event_history_max" in data:
@@ -312,9 +302,7 @@ def load_config() -> dict:
     raw["server_runtime"] = sr
 
     if not (raw.get("anet_server_compose_dir") or "").strip():
-        raw["anet_server_compose_dir"] = str(
-            Path(raw.get("anet_server_install_dir") or "/root/server") / "compose"
-        )
+        raw["anet_server_compose_dir"] = str(Path(raw.get("anet_server_install_dir") or "/root/server") / "compose")
 
     if not (raw.get("anet_server_config_db") or "").strip():
         sp = (raw.get("state_persistence_path") or "").strip()

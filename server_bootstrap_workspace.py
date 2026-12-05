@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 """
 Полный bootstrap «с нуля»: локальный клиент (при необходимости), ключ по паролю на ноду,
 запись servers в switcher.toml, затем POST /servers/bootstrap (run_bootstrap).
 """
+
 from __future__ import annotations
 
 import logging
@@ -69,7 +69,9 @@ def run_bootstrap_stack(
             "dry_run": True,
             "local_anet_client": rep0,
             "would_servers_entry": se,
-            "would_install_local_client": bool(install_local_client and (rep0.get("needs_local_client_setup") or force_local_client_reinstall)),
+            "would_install_local_client": bool(
+                install_local_client and (rep0.get("needs_local_client_setup") or force_local_client_reinstall)
+            ),
             "would_install_pubkey": bool(install_pubkey_with_password and (ssh_password or "").strip()),
             "would_append_servers": append_servers_entry_flag,
             "steps": steps,
@@ -78,7 +80,6 @@ def run_bootstrap_stack(
     if install_local_client and (rep0.get("needs_local_client_setup") or force_local_client_reinstall):
         repo = (cfg.get("anet_github_repo") or "ZeroTworu/anet").strip()
         api_timeout = float(max(5, cfg.get("github_api_timeout_sec", 30)))
-        dl_timeout = float(max(30, cfg.get("github_download_timeout_sec", 300)))
         token = (cfg.get("github_token") or "").strip() or None
         release, err = fetch_github_release_json(repo, version, token, api_timeout)
         if err or not release:

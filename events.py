@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """События свитчера: кольцо в памяти + опциональные HTTP webhooks."""
+
 from __future__ import annotations
 
 import logging

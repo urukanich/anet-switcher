@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 """
 Совместимость с anet-keygen (ZeroTworu/anet, anet-keygen/src/main.rs):
 ed25519-dalek SigningKey/VerifyingKey, fingerprint = BASE64(SHA256(pub)[0:16]).
 """
+
 from __future__ import annotations
 
 import base64

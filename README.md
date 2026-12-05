@@ -12,7 +12,8 @@
 | **[docs/bootstrap.md](docs/bootstrap.md)** | Первичная установка **anet-server**, два пайплайна (с нуля / существующие ноды), плейсхолдеры, флаги **`anet_server_*`** |
 | **[ROADMAP.md](ROADMAP.md)** | Планы развития |
 | **`switcher.example.toml`** | Пример всех ключей TOML |
-| **`requirements-dev.txt`** | pytest: `pip install -r requirements-dev.txt && pytest` |
+| **`pyproject.toml`** / **`uv.lock`** | Зависимости, Ruff, pytest; установка: **`uv sync --group dev`** |
+| **`requirements.txt`** | Пинны для `pip` / `install-ubuntu.sh` (экспорт из uv) |
 
 ## Требования
 
@@ -40,10 +41,22 @@ sudo ./scripts/install-ubuntu.sh --install-apt-deps
 cd /opt/anet-switcher   # каталог с репозиторием
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt
+# либо: uv sync   (нужен https://docs.astral.sh/uv/)
 sudo cp switcher.example.toml /opt/anet-client/switcher.toml
 # отредактируйте /opt/anet-client/switcher.toml — см. ниже
 sudo ANET_SWITCHER_CONFIG=/opt/anet-client/switcher.toml ./venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8765 --workers 1
 ```
+
+### Разработка (uv + ruff + pytest)
+
+```bash
+uv sync --group dev
+uv run ruff check .
+uv run ruff format .
+uv run pytest
+```
+
+CI: **`.github/workflows/ci.yml`** (ruff + pytest на Python 3.10/3.12).
 
 Для постоянной работы оформите **systemd** (пример в **`anet-switcher.service`**, пути поправьте под себя) — пошагово в **[docs/manual.md](docs/manual.md)**.
 

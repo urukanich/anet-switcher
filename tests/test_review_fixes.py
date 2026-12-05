@@ -1,6 +1,4 @@
-# -*- coding: utf-8 -*-
 """Регрессии по кодревью: migrate checks, audit sanitize, webhooks, pid, rate-limit XFF."""
-from pathlib import Path
 
 from checker import _pid_looks_like_client
 from events import _webhook_url_blocked

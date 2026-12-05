@@ -1,6 +1,3 @@
-# -*- coding: utf-8 -*-
-from pathlib import Path
-
 from checker import (
     client_service_action,
     normalize_client_runtime,
@@ -26,7 +23,7 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
     pid_file = tmp_path / "c.pid"
     base_cfg["anet_client_pid_file"] = str(pid_file)
     base_cfg["client_toml_path"] = str(tmp_path / "client.toml")
-    (tmp_path / "client.toml").write_text("[main]\naddress = \"1.1.1.1:1\"\n", encoding="utf-8")
+    (tmp_path / "client.toml").write_text('[main]\naddress = "1.1.1.1:1"\n', encoding="utf-8")
 
     class FakeProc:
         pid = 4242

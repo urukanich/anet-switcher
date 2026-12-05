@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from events import configure_event_history, emit, history_max, list_events
 
 

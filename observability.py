@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Наблюдаемость без изменений upstream ANet: ICMP через системный ping; общий снимок по нодам."""
+
 from __future__ import annotations
 
 import platform
@@ -111,9 +111,7 @@ def collect_servers_status(
         anet_ms = int((time.perf_counter() - t0) * 1000)
 
         t0 = time.perf_counter()
-        ssh_ok, ssh_msg, ssh_banner = check_ssh_banner(
-            host, ssh_port, banner_preview=include_diagnostics
-        )
+        ssh_ok, ssh_msg, ssh_banner = check_ssh_banner(host, ssh_port, banner_preview=include_diagnostics)
         ssh_ms = int((time.perf_counter() - t0) * 1000)
 
         row: dict[str, Any] = {

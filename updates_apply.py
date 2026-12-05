@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Применение обновлений ANet: скачивание релиза с GitHub, замена бинарников и файла тега, systemd."""
+
 from __future__ import annotations
 
 import logging
@@ -281,7 +281,7 @@ def detect_linux_zip_arch(cfg: dict) -> str:
         return "amd64"
     if m in ("aarch64", "arm64"):
         return "arm64"
-    raise ValueError(f"архитектура {m!r}: задайте updates_linux_arch_override = \"amd64\" или \"arm64\"")
+    raise ValueError(f'архитектура {m!r}: задайте updates_linux_arch_override = "amd64" или "arm64"')
 
 
 def extract_zip_entry_named(zip_path: Path, base_name: str, dest_path: Path) -> None:
@@ -298,9 +298,8 @@ def extract_zip_entry_named(zip_path: Path, base_name: str, dest_path: Path) -> 
                 break
         if not member:
             raise ValueError(f"в {zip_path.name} нет файла {base_name!r}")
-        with zf.open(member) as zsrc:
-            with open(tmp, "wb") as out:
-                shutil.copyfileobj(zsrc, out)
+        with zf.open(member) as zsrc, open(tmp, "wb") as out:
+            shutil.copyfileobj(zsrc, out)
     tmp.chmod(0o755)
     os.replace(tmp, dest_path)
 
@@ -375,7 +374,6 @@ def install_local_client_from_release_for_bootstrap(
     install_dir = Path((cfg.get("anet_client_install_dir") or "").strip() or "/opt/anet-client").expanduser()
     bin_name = (cfg.get("anet_client_binary_name") or "anet-client").strip()
     vf = (cfg.get("anet_client_version_file") or "").strip()
-    svc = (cfg.get("anet_service_name") or "anet-client").strip()
     arch = detect_linux_zip_arch(cfg)
     asset_name = f"client-linux-{arch}_{ver_flat}.zip"
     url = asset_browser_url(release, asset_name)
@@ -425,7 +423,6 @@ def apply_server_host(
 
     install_dir = (cfg.get("anet_server_install_dir") or "/root/server").strip().rstrip("/")
     bin_name = (cfg.get("anet_server_binary_name") or "anet-server").strip()
-    svc = (cfg.get("anet_server_service_name") or "anet-server").strip()
     tag_file = (cfg.get("anet_server_version_file") or "").strip() or str(Path(install_dir) / "anet.tag")
     ssh_port = int(cfg.get("ssh_port", 22))
     user = cfg.get("ssh_remote_user") or "root"
@@ -446,9 +443,7 @@ def apply_server_host(
         stopped = True
 
         _ps(phase="server_mkdir", message=f"{host}: подготовка каталога", current_host=host)
-        code, _, e2 = run_remote_command(
-            host, ssh_port, user, key_path, f"mkdir -p {shlex.quote(install_dir)}", tmo
-        )
+        code, _, e2 = run_remote_command(host, ssh_port, user, key_path, f"mkdir -p {shlex.quote(install_dir)}", tmo)
         if code != 0:
             return {"host": host, "ok": False, "error": (e2 or f"mkdir exit {code}").strip()}
 
@@ -473,7 +468,13 @@ def apply_server_host(
             mode=0o755,
             progress_hook=hook_bin,
         )
-        _ps(phase="server_mv_binary", message=f"{host}: активация бинарника", current_host=host, sftp_transferred=None, sftp_total=None)
+        _ps(
+            phase="server_mv_binary",
+            message=f"{host}: активация бинарника",
+            current_host=host,
+            sftp_transferred=None,
+            sftp_total=None,
+        )
         mv_cmd = f"mv -f {shlex.quote(remote_new)} {shlex.quote(remote_bin)} && chmod 755 {shlex.quote(remote_bin)}"
         code, out, err = run_remote_command(host, ssh_port, user, key_path, mv_cmd, tmo)
         if code != 0:
@@ -483,6 +484,7 @@ def apply_server_host(
             tf.write(tag_name.strip() + "\n")
             tpath = Path(tf.name)
         try:
+
             def _hook_tag(tr: int, tot: int) -> None:
                 _ps(
                     phase="sftp_tag",
@@ -532,6 +534,7 @@ def run_apply(
     server_hosts: список хостов из конфига или None = все
     progress_sink: обновление статуса для GET /updates/apply/status (фоновый apply).
     """
+
     def _p(**kw: object) -> None:
         if progress_sink:
             progress_sink(dict(kw))
@@ -570,7 +573,9 @@ def run_apply(
             if not out["client"].get("ok"):
                 out["ok"] = False
 
-    skip_servers = target == "both" and client_attempted and isinstance(out.get("client"), dict) and not out["client"].get("ok")
+    skip_servers = (
+        target == "both" and client_attempted and isinstance(out.get("client"), dict) and not out["client"].get("ok")
+    )
 
     if target in ("servers", "both") and not skip_servers:
         hosts = server_hosts or []

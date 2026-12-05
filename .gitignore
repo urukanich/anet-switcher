@@ -5,6 +5,8 @@ __pycache__/
 venv/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+.python-version.local
 client.toml
 
 # Локальные секреты и артефакты

@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 """Опциональная HTTP-авторизация для API (Bearer / Basic)."""
+
 from __future__ import annotations
 
 import base64
@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from starlette.requests import Request
+    from starlette.responses import Response
 
 log = logging.getLogger("anet-switcher.api_auth")
 
@@ -33,7 +34,7 @@ def _path_is_public(path: str, cfg: dict) -> bool:
 def _auth_methods_configured(cfg: dict) -> tuple[bool, bool]:
     bearer = bool((cfg.get("api_bearer_token") or "").strip())
     user = (cfg.get("api_basic_user") or "").strip()
-    pw = (cfg.get("api_basic_password") or "")
+    pw = cfg.get("api_basic_password") or ""
     basic = bool(user) and bool(pw)
     return bearer, basic
 

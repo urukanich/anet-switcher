@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Ориентир для client.toml под upstream ANet (anet-client-core).
 
@@ -6,11 +5,10 @@
 Актуальный клиент требует непустой [[servers]] с dsn (quic://host:port и т.д.).
 Legacy [main] address оставляем для старых бинарников / двойной записи свитчером.
 """
+
 from __future__ import annotations
 
-ANET_UPSTREAM_CLIENT_TOML_REF = (
-    "https://github.com/ZeroTworu/anet/blob/master/anet-client-core/src/config.rs"
-)
+ANET_UPSTREAM_CLIENT_TOML_REF = "https://github.com/ZeroTworu/anet/blob/master/anet-client-core/src/config.rs"
 
 
 def build_greenfield_client_toml(
