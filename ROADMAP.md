@@ -44,6 +44,7 @@ Failover и обогащение API опираются на **egress IP**, **AN
 | D.8 | **Персист событий** | **GET /events** — только in-memory кольцо (`event_history_max`); после рестарта и за горизонтом кольца история теряется (lifetime `switches_count` остаётся). Нужны запись на диск / ротация / экспорт (файл или SQLite рядом со state), чтобы разбирать failover за недели. |
 | D.9 | **Egress-check без ложного DNS** | Блипы часто дают `Temporary failure in name resolution` на `egress_check_url` вместе с ANet timeout. Сделать проверку устойчивее к DNS: URL по IP, кэш резолва, или отдельный путь резолва не через «ломающийся» stub — чтобы глитч резолвера не выглядел как мёртвый VPN (дополняет D.7). |
 | D.10 | **Наблюдаемость switch/flap** | Включить и задокументировать **`state_switch_history_max`** для непустого **`switch_history`** в **GET /status**; опционально — признак/счётчик flap (быстрый «убежал→align назад») в status/UI/events поверх D.7–D.8. |
+| D.11 | **Хост на WAN, гости в ANet** | Сейчас fat-container с **`network_mode: host`** + full-tunnel `anet-client` меняет egress **всей машины**, не только WG-гостей. Разделить: обычный трафик хоста → underlay/eth0 (IP провайдера); Double VPN (WG→TUN) и проверки свитчера (`egress_via_iface`) → ANet. Предпочтительно **policy routing** при сохранении host network (не просто убрать `network_mode: host`). Не сломать fwmark/LTE, MASQUERADE, `exclude_route_for`. |
 
 ---
 
