@@ -33,7 +33,7 @@
 
 ## Установка
 
-**Предпочтительно:** артефакт/дерево с **[Releases](https://github.com/urukanich/anet-switcher/releases)** (тег вроде `v0.9.0`). Не клонируйте «голый» `master` для боевого хоста.
+**Предпочтительно:** артефакт/дерево с **[Releases](https://github.com/urukanich/anet-switcher/releases)** (конкретный тег). Не клонируйте «голый» `master` для боевого хоста.
 
 ```bash
 # подставьте тег с страницы Releases, например v1.2.3
@@ -48,7 +48,7 @@ sudo tar -xzf /tmp/anet-switcher.tgz -C /opt/anet-switcher --strip-components=1
 
 ### Вариант A: Docker (рекомендуется)
 
-Свитчер и **anet-client** в одном fat-container (`client_runtime=process`).
+Свитчер и **anet-client** в одном fat-container (`client_runtime=process`). **Готовый образ в registry не публикуется** — собираете локально из дерева релиза (`Dockerfile` / `docker compose build`).
 
 ```bash
 cd /opt/anet-switcher
@@ -62,7 +62,7 @@ sudo docker compose up -d --build
 
 Уже крутите свитчер на **systemd** и хотите уйти в контейнер: **`scripts/migrate-host-to-docker.sh`** (на хосте от root).
 
-Обновление: снова возьмите **новый релизный тег** (или его tarball), подставьте дерево и **`docker compose up -d --build`**. Не опирайтесь на `git pull` с `master`.
+Обновление: возьмите **новый релизный тег** (tarball или `git clone --branch <tag>`), замените дерево и снова **`docker compose up -d --build`**. Не опирайтесь на `git pull` с `master`.
 
 ### Вариант B: systemd (`install-ubuntu.sh`)
 

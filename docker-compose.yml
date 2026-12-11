@@ -1,6 +1,6 @@
 # Локальный свитчер + anet-client в одном контейнере.
-# Скопируйте switcher.example.toml → ./data/switcher.toml и client.toml в ./data/
-# Затем: docker compose up -d --build
+# Готовый образ в registry не публикуется — собираете сами: docker compose up -d --build
+# (дерево с релизного тега, не с master). Конфиги: ./data/switcher.toml + client.toml
 #
 # Сеть: 0.0.0.0 — доступ из LAN (не ломаем). Для недоверенной сети задайте:
 #   ANET_API_AUTH=1 ANET_API_BEARER_TOKEN=... в environment или .env
