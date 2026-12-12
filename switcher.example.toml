@@ -206,12 +206,15 @@ github_download_timeout_sec = 300
 #   POST /switch в этом режиме отвечает 400. Env: ANET_FAILOVER_POLICY
 # failover_policy = "egress_first"
 
-# --- События: кольцо в памяти (GET /events) + опциональные webhooks ---
-# event_history_max = 100   # 0 = не хранить; Env: ANET_EVENT_HISTORY_MAX
+# --- События: SQLite на диске (GET /events) + опциональные webhooks ---
+# По умолчанию: рядом со state / switcher.toml → anet-switcher-events.sqlite
+# event_persist_path = ""   # пустая строка — выкл. персист (тогда in-memory кольцо)
+# event_persist_max = 5000  # max строк в SQLite; Env: ANET_EVENT_PERSIST_MAX
+# event_history_max = 100   # только если персист выкл.; Env: ANET_EVENT_HISTORY_MAX
 # event_webhook_urls = ["https://hooks.example/anet-switcher"]
 # event_webhook_timeout_sec = 5   # Env: ANET_EVENT_WEBHOOK_TIMEOUT
 # Payload JSON POST: { "at", "kind", "ok", "detail" } — без секретов.
-# kind: switch | single_server_restart | apply | bootstrap | bootstrap_stack | configure | apply_client
+# kind: switch | align_egress | single_server_restart | apply | bootstrap | …
 
 # API свитчера (FastAPI)
 api_host = "127.0.0.1"

@@ -78,6 +78,8 @@ def base_cfg(tmp_path):
         "event_webhook_urls": [],
         "event_webhook_timeout_sec": 5.0,
         "event_history_max": 100,
+        "event_persist_path": "",
+        "event_persist_max": 5000,
         "server_runtime": "systemd",
         "anet_server_compose_dir": str(tmp_path / "server" / "compose"),
         "anet_server_docker_project": "anet-server",

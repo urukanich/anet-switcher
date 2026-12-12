@@ -9,6 +9,7 @@
 
 - **`probe_via_iface`** / **`ANET_PROBE_VIA_IFACE`**: пробы пула с underlay **по умолчанию** (`double_vpn_lan_iface` / `eth0`; `off` — default route); egress-check по-прежнему через TUN (`egress_via_iface`)
 - ICMP в **`/servers/status`** / **`observability`**: **icmplib** вместо системного `ping` (нужен `CAP_NET_RAW`; без `iputils-ping` в образе)
+- Персист событий в SQLite (`event_persist_path` / `event_persist_max`); **GET /events** читает с диска (`persisted`, фильтр `kind`)
 
 ### Changed
 

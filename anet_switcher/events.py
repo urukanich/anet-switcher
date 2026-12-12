@@ -1,4 +1,4 @@
-"""События свитчера: кольцо в памяти + опциональные HTTP webhooks."""
+"""События свитчера: SQLite-персист и/или кольцо в памяти + опциональные HTTP webhooks."""
 
 from __future__ import annotations
 
@@ -7,6 +7,13 @@ import threading
 import time
 from collections import deque
 from typing import Any
+
+from anet_switcher.event_persist import (
+    append_event,
+    list_persisted_events,
+    persist_enabled,
+    persist_max,
+)
 
 log = logging.getLogger("anet-switcher.events")
 
@@ -50,26 +57,46 @@ def _ensure_ring_capacity(cfg: dict | None) -> None:
         configure_event_history(want)
 
 
-def list_events(limit: int | None = None) -> list[dict[str, Any]]:
+def list_events(
+    limit: int | None = None,
+    *,
+    cfg: dict | None = None,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    """Новые сверху. При включённом persist — из SQLite; иначе in-memory кольцо."""
+    if persist_enabled(cfg):
+        assert cfg is not None
+        return list_persisted_events(cfg, limit=limit, kind=kind)
     with _lock:
         items = list(_ring)
     items.reverse()  # новые сверху
+    kind_f = (kind or "").strip()
+    if kind_f:
+        items = [e for e in items if e.get("kind") == kind_f]
     if limit is not None and limit >= 0:
         items = items[:limit]
     return items
 
 
-def history_max() -> int:
+def history_max(cfg: dict | None = None) -> int:
+    if persist_enabled(cfg):
+        return persist_max(cfg)
     with _lock:
         return _history_max
 
 
+def events_persisted(cfg: dict | None = None) -> bool:
+    return persist_enabled(cfg)
+
+
 def emit(kind: str, ok: bool, detail: dict[str, Any] | None = None, *, cfg: dict | None = None) -> dict[str, Any]:
     """
-    Записать событие в кольцо и асинхронно дернуть webhooks (если заданы в cfg).
+    Записать событие в SQLite (если persist path) или в кольцо; webhooks — как раньше.
     detail не должен содержать секреты (пароли, ключи, токены).
     """
-    _ensure_ring_capacity(cfg)
+    use_persist = persist_enabled(cfg)
+    if not use_persist:
+        _ensure_ring_capacity(cfg)
     detail_out = dict(detail or {})
     if "actor" not in detail_out:
         try:
@@ -90,9 +117,13 @@ def emit(kind: str, ok: bool, detail: dict[str, Any] | None = None, *, cfg: dict
         "ok": bool(ok),
         "detail": detail_out,
     }
-    with _lock:
-        if _history_max > 0:
-            _ring.append(ev)
+    if use_persist:
+        assert cfg is not None
+        append_event(cfg, ev)
+    else:
+        with _lock:
+            if _history_max > 0:
+                _ring.append(ev)
     urls: list[str] = []
     timeout = 5.0
     if cfg:

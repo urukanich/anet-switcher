@@ -35,6 +35,7 @@ def test_events_endpoint(client, base_cfg, monkeypatch):
     assert r.status_code == 200
     data = r.json()
     assert "events" in data and "history_max" in data
+    assert data.get("persisted") is False
     assert any(e["kind"] == "switch" for e in data["events"])
 
 

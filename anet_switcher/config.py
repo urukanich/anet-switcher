@@ -127,6 +127,8 @@ def load_config() -> dict:
         "event_webhook_urls": [],
         "event_webhook_timeout_sec": float(os.environ.get("ANET_EVENT_WEBHOOK_TIMEOUT", "5")),
         "event_history_max": int(os.environ.get("ANET_EVENT_HISTORY_MAX", "100")),
+        "event_persist_path": "",
+        "event_persist_max": int(os.environ.get("ANET_EVENT_PERSIST_MAX", "5000")),
         "double_vpn_enabled": os.environ.get("ANET_DOUBLE_VPN", "").lower() in ("1", "true", "yes"),
         "double_vpn_provider": (os.environ.get("ANET_DOUBLE_VPN_PROVIDER", "wireguard").strip().lower() or "wireguard"),
         "double_vpn_iface": (os.environ.get("ANET_DOUBLE_VPN_IFACE", "wg0").strip() or "wg0"),
@@ -147,6 +149,8 @@ def load_config() -> dict:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
     if "ANET_STATE_HISTORY_MAX" in os.environ:
         raw["state_switch_history_max"] = int(os.environ["ANET_STATE_HISTORY_MAX"])
+    if "ANET_EVENT_PERSIST_PATH" in os.environ:
+        raw["event_persist_path"] = os.environ["ANET_EVENT_PERSIST_PATH"].strip()
     if "ANET_SERVER_VERSION_FILE" in os.environ:
         raw["anet_server_version_file"] = os.environ["ANET_SERVER_VERSION_FILE"].strip()
     else:
@@ -323,6 +327,12 @@ def load_config() -> dict:
         raw["event_webhook_timeout_sec"] = float(data["event_webhook_timeout_sec"])
     if "event_history_max" in data:
         raw["event_history_max"] = int(data["event_history_max"])
+    if "ANET_EVENT_PERSIST_PATH" in os.environ:
+        raw["event_persist_path"] = os.environ["ANET_EVENT_PERSIST_PATH"].strip()
+    elif "event_persist_path" in data:
+        raw["event_persist_path"] = str(data["event_persist_path"]).strip()
+    if "ANET_EVENT_PERSIST_MAX" not in os.environ and "event_persist_max" in data:
+        raw["event_persist_max"] = int(data["event_persist_max"])
     if "double_vpn_enabled" in data:
         raw["double_vpn_enabled"] = _as_bool(data["double_vpn_enabled"])
     if "double_vpn_provider" in data and str(data["double_vpn_provider"]).strip():
@@ -396,6 +406,18 @@ def load_config() -> dict:
         sp = (raw.get("state_persistence_path") or "").strip()
         if sp:
             raw["anet_server_config_db"] = str(Path(sp).parent / "anet-server-config.sqlite")
+
+    # event_persist_path: default рядом со state / switcher.toml; явный "" — выкл.
+    if "ANET_EVENT_PERSIST_PATH" not in os.environ and "event_persist_path" not in data:
+        sp = (raw.get("state_persistence_path") or "").strip()
+        if sp:
+            raw["event_persist_path"] = str(Path(sp).parent / "anet-switcher-events.sqlite")
+        else:
+            raw["event_persist_path"] = str(config_path.parent / "anet-switcher-events.sqlite")
+    try:
+        raw["event_persist_max"] = max(0, int(raw.get("event_persist_max") or 0))
+    except (TypeError, ValueError):
+        raw["event_persist_max"] = 5000
 
     dvp = (raw.get("double_vpn_provider") or "wireguard").strip().lower()
     if dvp not in ("wireguard", "wg"):

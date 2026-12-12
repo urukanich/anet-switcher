@@ -47,6 +47,7 @@ from anet_switcher.double_vpn import service as double_vpn_service
 from anet_switcher.events import (
     changes_client_endpoint,
     configure_event_history,
+    events_persisted,
     failover_confirm_required,
     list_events,
     need_switch_for_policy,
@@ -2089,12 +2090,15 @@ def double_vpn_peer_delete(peer_id: int):
 @app.get("/events", tags=["general"])
 def events_list(
     limit: int = Query(100, ge=1, le=500, description="Сколько последних событий вернуть"),
+    kind: str | None = Query(None, description="Фильтр по kind (switch, align_egress, …)"),
 ):
-    """Кольцо событий в памяти процесса (switch, apply, bootstrap, configure, …)."""
+    """События с диска (SQLite) или in-memory кольцо, если персист выключен."""
     cfg = load_config()
+    kind_f = (kind or "").strip() or None
     return {
-        "events": list_events(limit=limit),
-        "history_max": events_history_max(),
+        "events": list_events(limit=limit, cfg=cfg, kind=kind_f),
+        "history_max": events_history_max(cfg),
+        "persisted": events_persisted(cfg),
         "webhook_urls_configured": len([u for u in (cfg.get("event_webhook_urls") or []) if u and str(u).strip()]),
     }
 

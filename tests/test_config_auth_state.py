@@ -89,6 +89,8 @@ probe_via_iface = "eth0"
     assert cfg["api_dangerous_post_confirm"] is True
     assert cfg["api_post_rate_limit_by_token"] is False
     assert cfg["event_history_max"] == 50
+    assert cfg["event_persist_path"].endswith("anet-switcher-events.sqlite")
+    assert cfg["event_persist_max"] == 5000
     assert "/probe" in cfg["api_auth_public_extra_paths"]
     assert cfg["double_vpn_lan_iface"] == "eth0"
     assert cfg["double_vpn_fwmark"] == 51820
