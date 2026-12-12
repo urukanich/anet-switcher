@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-12
+
 ### Fixed
 
 - Docker bridge: LAN return-path (`docker_lan_routes`) — узкий `/24` из private `double_vpn_endpoint` (иначе RFC1918 / `docker_lan_cidrs`) через underlay gateway; иначе после ANet `/1` ответы published API/UI уходят в TUN. Heal на старте (delayed 2/8/20s), в check-loop и после restart anet-client. **GET /status** → `docker_lan_routing`
