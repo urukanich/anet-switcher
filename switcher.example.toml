@@ -32,6 +32,13 @@ egress_check_timeout_sec = 10
 # Пусто / "off" — выключить. По умолчанию anet-client.
 # egress_via_iface = "anet-client"
 
+# Пробы пула (GET /servers/status, /servers/observability): ANet/SSH/ICMP/TCP RTT с underlay,
+# не через ANet TUN. По умолчанию: double_vpn_lan_iface или eth0. Явно off — default route (может TUN).
+# Если NIC не eth0 (ens3, enp1s0, …) — пропишите имя вручную (см. ip -br link). Env: ANET_PROBE_VIA_IFACE
+# probe_via_iface = "eth0"
+# probe_via_iface = "enp1s0"
+# probe_via_iface = "off"
+
 # --- GET /client/stats и GET /stats: трафик клиента (опционально) ---
 # Нужен хотя бы один источник: JSON-файл (если anet-client или скрипт пишет метрики) и/или
 # имя интерфейса (Ubuntu, /proc/net/dev) — байты/пакеты tun и т.д.
@@ -164,7 +171,7 @@ github_download_timeout_sec = 300
 # double_vpn_endpoint_public = "vpn.example.com:64229"  # внешний Endpoint (?endpoint=public). Env: ANET_DOUBLE_VPN_ENDPOINT_PUBLIC
 # double_vpn_dns = "1.1.1.1,8.8.8.8"               # в клиентский .conf; если пусто — тот же default в коде
 # double_vpn_anet_iface = "anet-client"            # fallback: client_stats_network_iface
-# double_vpn_lan_iface = "eth0"                    # MASQUERADE WG→LAN (для anet exclude_route_for у клиентов WG)
+# double_vpn_lan_iface = "eth0"                    # MASQUERADE WG→LAN; если NIC не eth0 — укажите своё имя (ens3/enp…)
 # double_vpn_fwmark = 51820                        # mark WG replies → LAN table (иначе LTE handshake уходит в ANet TUN)
 # double_vpn_alt_ports = "443"                     # UDP redirect → listen_port (на ASUS: WAN 443/udp → host:443)
 # double_vpn_db = ""                              # default: <data_dir>/double-vpn.sqlite

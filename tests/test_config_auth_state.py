@@ -72,6 +72,7 @@ api_auth_public_extra_paths = ["/probe"]
 double_vpn_lan_iface = "eth0"
 double_vpn_fwmark = 51820
 double_vpn_alt_ports = "443,8443"
+probe_via_iface = "eth0"
 """,
         encoding="utf-8",
     )
@@ -92,6 +93,7 @@ double_vpn_alt_ports = "443,8443"
     assert cfg["double_vpn_lan_iface"] == "eth0"
     assert cfg["double_vpn_fwmark"] == 51820
     assert cfg["double_vpn_alt_ports"] == "443,8443"
+    assert cfg["probe_via_iface"] == "eth0"
 
 
 def test_load_config_invalid_failover_falls_back(tmp_path, monkeypatch):

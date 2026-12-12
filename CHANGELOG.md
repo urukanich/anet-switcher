@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`probe_via_iface`** / **`ANET_PROBE_VIA_IFACE`**: пробы пула с underlay **по умолчанию** (`double_vpn_lan_iface` / `eth0`; `off` — default route); egress-check по-прежнему через TUN (`egress_via_iface`)
+
 ## [0.9.0] — 2026-12-05
 
 ### Added

@@ -113,7 +113,112 @@ def _unwrap_handshake_datagram(data: bytes) -> bytes:
     return data
 
 
-def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
+def normalize_probe_via_iface(raw: str | None) -> str | None:
+    """
+    Явный raw для сокета: off/false → None; непустой iface → как есть.
+    Пустая строка здесь тоже None (резолв default underlay — в ``resolve_probe_via_iface``).
+    """
+    s = (raw or "").strip()
+    if not s or s.lower() in ("0", "off", "false", "no", "-"):
+        return None
+    return s
+
+
+def resolve_probe_via_iface(cfg: dict | None) -> str | None:
+    """
+    Underlay iface для проб пула. По умолчанию **включён** (не через ANet TUN):
+    ``probe_via_iface`` → иначе ``double_vpn_lan_iface`` → ``eth0``.
+    Явно ``off`` / ``false`` — пробы по default route (могут уйти в TUN).
+    """
+    cfg = cfg or {}
+    raw = str(cfg.get("probe_via_iface") or "").strip()
+    if raw.lower() in ("0", "off", "false", "no", "-"):
+        return None
+    if raw:
+        return raw
+    lan = str(cfg.get("double_vpn_lan_iface") or "").strip()
+    return lan or "eth0"
+
+
+def iface_ipv4_addrs(iface: str) -> list[str]:
+    """IPv4-адреса на iface (`ip -4 -o addr show`)."""
+    iface = (iface or "").strip()
+    if not iface:
+        return []
+    try:
+        r = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "dev", iface],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return []
+    if r.returncode != 0:
+        return []
+    out: list[str] = []
+    for line in (r.stdout or "").splitlines():
+        parts = line.split()
+        if "inet" in parts:
+            i = parts.index("inet")
+            if i + 1 < len(parts):
+                cidr = parts[i + 1]
+                out.append(cidr.split("/", 1)[0])
+    return out
+
+
+def bind_socket_to_iface(sock: socket.socket, iface: str) -> None:
+    """
+    Привязать сокет к underlay iface: SO_BINDTODEVICE (Linux) или bind на IPv4 iface.
+    При неудаче — OSError (проба должна явно упасть, без тихого ухода в TUN).
+    """
+    iface = (iface or "").strip()
+    if not iface:
+        return
+    bindtodevice = getattr(socket, "SO_BINDTODEVICE", None)
+    if bindtodevice is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, bindtodevice, (iface + "\0").encode("utf-8"))
+            return
+        except OSError:
+            pass
+    addrs = iface_ipv4_addrs(iface)
+    if not addrs:
+        raise OSError(f"не удалось привязать к iface {iface!r}: нет IPv4 / SO_BINDTODEVICE")
+    sock.bind((addrs[0], 0))
+
+
+def open_tcp_via_iface(
+    host: str,
+    port: int,
+    *,
+    timeout: float,
+    via_iface: str | None = None,
+) -> socket.socket:
+    """TCP connect с опциональной привязкой к underlay iface (для Paramiko sock= / TCP RTT)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        iface = normalize_probe_via_iface(via_iface)
+        if iface:
+            bind_socket_to_iface(sock, iface)
+        sock.connect((host, int(port)))
+        return sock
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        raise
+
+
+def check_anet_reachable(
+    host: str,
+    port: int,
+    keys: dict,
+    *,
+    via_iface: str | None = None,
+) -> tuple[bool, str]:
     """Проверка доступности ANet по handshake (Phase I -> Phase II). keys: private_key, server_pub_key (base64)."""
     if ChaCha20Poly1305 is None:
         return False, "нет cryptography"
@@ -155,6 +260,9 @@ def check_anet_reachable(host: str, port: int, keys: dict) -> tuple[bool, str]:
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(UDP_TIMEOUT)
+        iface = normalize_probe_via_iface(via_iface)
+        if iface:
+            bind_socket_to_iface(sock, iface)
         sock.sendto(packet, (host, port))
         data = sock.recv(65535)
     except TimeoutError:
@@ -421,13 +529,12 @@ def check_ssh_banner(
     timeout: float = TCP_TIMEOUT,
     *,
     banner_preview: bool = False,
+    via_iface: str | None = None,
 ) -> tuple[bool, str, str | None]:
     """Проверка SSH по TCP и баннеру SSH-. Возвращает (успех, сообщение, префикс баннера или None)."""
     sock = None
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect((host, port))
+        sock = open_tcp_via_iface(host, port, timeout=timeout, via_iface=via_iface)
         sock.settimeout(2.0)
         data = sock.recv(100)
         sock.close()

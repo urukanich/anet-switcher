@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import socket
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from anet_switcher.checker import parse_address
+from anet_switcher.checker import parse_address, resolve_probe_via_iface
 from anet_switcher.client_stats import read_iface_stats, read_stats_file
 
 _lock = threading.Lock()
@@ -82,12 +81,22 @@ def _compute_delta(
         return out
 
 
-def _measure_tcp_connect_ms(host: str, port: int, timeout: float) -> tuple[float | None, str | None]:
+def _measure_tcp_connect_ms(
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    via_iface: str | None = None,
+) -> tuple[float | None, str | None]:
+    from anet_switcher.checker import open_tcp_via_iface
+
     t0 = time.perf_counter()
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            pass
-        return (time.perf_counter() - t0) * 1000.0, None
+        sock = open_tcp_via_iface(host, port, timeout=timeout, via_iface=via_iface)
+        try:
+            return (time.perf_counter() - t0) * 1000.0, None
+        finally:
+            sock.close()
     except Exception as e:
         return None, str(e)
 
@@ -143,11 +152,12 @@ def build_speed_report(cfg: dict) -> dict[str, Any]:
 
     if cfg.get("speed_include_server_tcp_rtt"):
         timeout = float(max(0.5, cfg.get("speed_tcp_connect_timeout_sec") or 2.0))
+        probe_via = resolve_probe_via_iface(cfg)
         servers = list(cfg.get("servers") or [])
         rtt_list: list[dict[str, Any]] = []
         for addr in servers:
             host, port = parse_address(addr)
-            ms, err = _measure_tcp_connect_ms(host, port, timeout)
+            ms, err = _measure_tcp_connect_ms(host, port, timeout, via_iface=probe_via)
             rtt_list.append(
                 {
                     "address": addr,

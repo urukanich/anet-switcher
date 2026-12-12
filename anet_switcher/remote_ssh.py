@@ -118,8 +118,12 @@ def run_remote_command_bytes(
     key_path: str | None,
     command: str | list[str],
     timeout: float,
+    *,
+    via_iface: str | None = None,
 ) -> tuple[int, bytes, bytes]:
     """Как run_remote_command, но stdout/stderr без декодирования (для бинарного потока)."""
+    from anet_switcher.checker import normalize_probe_via_iface, open_tcp_via_iface
+
     cmd = command_to_shell_string(command)
     if not cmd:
         raise ValueError("пустая команда")
@@ -131,11 +135,12 @@ def run_remote_command_bytes(
     except OSError:
         pass
 
+    connect_timeout = min(30.0, float(timeout))
     connect_kw: dict = {
         "hostname": host,
         "port": port,
         "username": username,
-        "timeout": min(30.0, float(timeout)),
+        "timeout": connect_timeout,
         "allow_agent": True,
         "look_for_keys": True,
     }
@@ -145,16 +150,31 @@ def run_remote_command_bytes(
             raise FileNotFoundError(f"SSH-ключ не найден: {p}")
         connect_kw["key_filename"] = str(p)
 
-    client.connect(**connect_kw)
+    sock = None
+    iface = normalize_probe_via_iface(via_iface)
+    if iface:
+        sock = open_tcp_via_iface(host, port, timeout=connect_timeout, via_iface=iface)
+        connect_kw["sock"] = sock
+        connect_kw["timeout"] = connect_timeout
+
     try:
-        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-        stdin.close()
-        out_b = stdout.read()
-        err_b = stderr.read()
-        exit_code = stdout.channel.recv_exit_status()
-        return (int(exit_code), out_b, err_b)
-    finally:
-        client.close()
+        client.connect(**connect_kw)
+        try:
+            stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+            stdin.close()
+            out_b = stdout.read()
+            err_b = stderr.read()
+            exit_code = stdout.channel.recv_exit_status()
+            return (int(exit_code), out_b, err_b)
+        finally:
+            client.close()
+    except Exception:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        raise
 
 
 def systemd_remote_action(

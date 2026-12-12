@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from anet_switcher.checker import parse_address
+from anet_switcher.checker import parse_address, resolve_probe_via_iface
 from anet_switcher.remote_ssh import run_remote_command_bytes
 
 
@@ -31,6 +31,7 @@ def bandwidth_probe_ssh(cfg: dict, host: str) -> dict[str, Any]:
     user = cfg.get("ssh_remote_user") or "root"
     key_path = cfg.get("ssh_key_path")
     timeout = float(max(15.0, cfg.get("observability_bandwidth_ssh_timeout_sec") or 120.0))
+    probe_via = resolve_probe_via_iface(cfg)
 
     # Фиксированная команда (MiB * 1048576 байт на блок)
     cmd = f"dd if=/dev/zero bs=1048576 count={mb} status=none 2>/dev/null"
@@ -38,7 +39,9 @@ def bandwidth_probe_ssh(cfg: dict, host: str) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     try:
-        code, out_b, err_b = run_remote_command_bytes(host, ssh_port, user, key_path, cmd, timeout)
+        code, out_b, err_b = run_remote_command_bytes(
+            host, ssh_port, user, key_path, cmd, timeout, via_iface=probe_via
+        )
     except Exception as e:
         return {"ok": False, "message": str(e), "megabytes": mb, "expected_bytes": expected}
 

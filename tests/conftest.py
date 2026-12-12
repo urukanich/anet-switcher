@@ -65,6 +65,7 @@ def base_cfg(tmp_path):
         "api_basic_user": "",
         "api_basic_password": "",
         "api_auth_public_extra_paths": [],
+        "probe_via_iface": "",
         "observability_bandwidth_probe_enabled": False,
         "observability_bandwidth_probe_megabytes": 4,
         "observability_bandwidth_ssh_timeout_sec": 120.0,

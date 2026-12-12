@@ -995,6 +995,7 @@ def servers_status(
 ):
     """
     Статус всех серверов из конфига: ANet (handshake) и SSH (баннер).
+    Пробы по умолчанию с underlay (probe_via_iface / lan / eth0; off — default route).
     Для каждого сервера возвращаются ok/message и время проверки в мс.
     """
     cfg = load_config()

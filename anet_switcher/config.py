@@ -65,6 +65,8 @@ def load_config() -> dict:
         "egress_check_timeout_sec": int(os.environ.get("ANET_EGRESS_TIMEOUT", "10")),
         # TUN iface: egress ок только если маршрут через него (пусто / off — выключить проверку).
         "egress_via_iface": os.environ.get("ANET_EGRESS_VIA_IFACE", "anet-client").strip(),
+        # Underlay для проб пула (/servers/status): ANet/SSH/ICMP с LAN/WAN, не через TUN. Пусто/off — как раньше.
+        "probe_via_iface": os.environ.get("ANET_PROBE_VIA_IFACE", "").strip(),
         "ssh_port": int(os.environ.get("ANET_SSH_PORT", "22")),
         "remote_management_enabled": os.environ.get("ANET_REMOTE_MANAGEMENT", "").lower() in ("1", "true", "yes"),
         "ssh_remote_user": os.environ.get("ANET_SSH_USER", "root"),
@@ -190,6 +192,8 @@ def load_config() -> dict:
         raw["egress_check_timeout_sec"] = int(data["egress_check_timeout_sec"])
     if "egress_via_iface" in data:
         raw["egress_via_iface"] = str(data["egress_via_iface"] or "").strip()
+    if "probe_via_iface" in data:
+        raw["probe_via_iface"] = str(data["probe_via_iface"] or "").strip()
     if "ssh_port" in data:
         raw["ssh_port"] = int(data["ssh_port"])
     if "remote_management_enabled" in data:
@@ -369,6 +373,11 @@ def load_config() -> dict:
     if evi.lower() in ("0", "off", "false", "no", "-"):
         evi = ""
     raw["egress_via_iface"] = evi
+
+    pvi = str(raw.get("probe_via_iface") or "").strip()
+    if pvi.lower() in ("0", "off", "false", "no", "-"):
+        pvi = ""
+    raw["probe_via_iface"] = pvi
 
     cr = (raw.get("client_runtime") or "systemd").strip().lower()
     if cr not in ("systemd", "process"):
