@@ -64,7 +64,7 @@ addopts = [
   "--cov=anet_switcher",
   "--cov-report=term-missing:skip-covered",
   # Floor raised with unit suite (config/auth/db/stats/helpers); main/bootstrap still thin
-  "--cov-fail-under=38",
+  "--cov-fail-under=45",
 ]
 
 [tool.coverage.run]
