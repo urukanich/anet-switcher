@@ -1,11 +1,7 @@
-"""Наблюдаемость без изменений upstream ANet: ICMP через системный ping; общий снимок по нодам."""
+"""Наблюдаемость без изменений upstream ANet: ICMP через icmplib; общий снимок по нодам."""
 
 from __future__ import annotations
 
-import platform
-import re
-import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +11,7 @@ from anet_switcher.checker import (
     check_anet_reachable,
     check_ssh_banner,
     get_server_ip,
+    iface_ipv4_addrs,
     normalize_probe_via_iface,
     parse_address,
     read_client_toml,
@@ -29,72 +26,83 @@ def icmp_ping_probe(
     via_iface: str | None = None,
 ) -> dict[str, Any]:
     """
-    Один запрос ICMP через системный `ping`. Не требует ANet.
-    `ok`: True/False; если `ping` нет в PATH — `ok`: null и пояснение в `message`.
-    via_iface: underlay (`ping -I`), иначе default route.
+    Один ICMP Echo через **icmplib** (raw socket). Не требует ANet / бинаря ``ping``.
+    `ok`: True/False; при недостатке прав — `ok`: null.
+    via_iface: underlay — ``source=`` IPv4 с iface (см. ``iface_ipv4_addrs``).
     """
-    ping_bin = shutil.which("ping")
-    if not ping_bin:
-        return {"ok": None, "ms": None, "message": "binary ping не найден в PATH"}
-
     host = (host or "").strip()
     if not host:
         return {"ok": False, "ms": None, "message": "пустой host"}
 
     iface = normalize_probe_via_iface(via_iface)
-    to = max(0.5, min(float(timeout_sec), 10.0))
-    system = platform.system().lower()
-    if system == "darwin":
-        cmd = [ping_bin, "-c", "1"]
-        if iface:
-            cmd.extend(["-b", iface])
-        cmd.append(host)
-        sub_timeout = to + 1.0
-    else:
-        w = str(max(1, int(round(to))))
-        cmd = [ping_bin, "-c", "1", "-W", w]
-        if iface:
-            cmd.extend(["-I", iface])
-        cmd.append(host)
-        sub_timeout = to + 1.5
+    source: str | None = None
+    if iface:
+        addrs = iface_ipv4_addrs(iface)
+        if not addrs:
+            return {
+                "ok": False,
+                "ms": None,
+                "message": f"нет IPv4 на iface {iface!r} для ICMP source",
+            }
+        source = addrs[0]
 
+    to = max(0.5, min(float(timeout_sec), 10.0))
     t0 = time.perf_counter()
     try:
-        r = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=sub_timeout,
+        from icmplib import (
+            NameLookupError,
+            SocketAddressError,
+            SocketPermissionError,
+            ping,
         )
-    except subprocess.TimeoutExpired:
+
+        result = ping(
+            host,
+            count=1,
+            timeout=to,
+            interval=0,
+            source=source,
+            privileged=True,
+        )
+    except SocketPermissionError as e:
         wall = int((time.perf_counter() - t0) * 1000)
-        return {"ok": False, "ms": None, "message": "таймаут", "wall_clock_ms": wall}
-    except (FileNotFoundError, OSError) as e:
-        return {"ok": None, "ms": None, "message": str(e)}
+        return {
+            "ok": None,
+            "ms": None,
+            "message": f"нет прав на ICMP (нужен CAP_NET_RAW/root): {e}",
+            "wall_clock_ms": wall,
+        }
+    except NameLookupError as e:
+        wall = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": False,
+            "ms": None,
+            "message": f"не удалось разрешить имя: {e}",
+            "wall_clock_ms": wall,
+        }
+    except SocketAddressError as e:
+        wall = int((time.perf_counter() - t0) * 1000)
+        msg = str(e)
+        if iface:
+            msg = f"iface {iface}: {msg}"
+        return {"ok": False, "ms": None, "message": msg, "wall_clock_ms": wall}
+    except Exception as e:
+        wall = int((time.perf_counter() - t0) * 1000)
+        return {"ok": False, "ms": None, "message": str(e), "wall_clock_ms": wall}
 
     wall = int((time.perf_counter() - t0) * 1000)
-    stdout = r.stdout or ""
-    stderr = r.stderr or ""
-    blob = (stdout + stderr).lower()
-
-    if r.returncode == 0:
-        m = re.search(r"time[=<](\d+(?:\.\d+)?)\s*ms", stdout, re.I)
-        rtt = float(m.group(1)) if m else None
+    if getattr(result, "is_alive", False):
+        rtt = getattr(result, "avg_rtt", None)
+        if rtt is None:
+            rtts = getattr(result, "rtts", None) or []
+            rtt = rtts[0] if rtts else None
         return {
             "ok": True,
-            "ms": int(round(rtt)) if rtt is not None else wall,
+            "ms": int(round(float(rtt))) if rtt is not None else wall,
             "message": "OK",
             "wall_clock_ms": wall,
         }
-
-    msg = "нет ответа"
-    if "unknown host" in blob or "cannot resolve" in blob or "name or service not known" in blob:
-        msg = "не удалось разрешить имя"
-    elif "permission denied" in blob or "operation not permitted" in blob:
-        msg = "нет прав на ICMP (часто нужен capabilities/root)"
-    elif iface and ("cannot assign" in blob or "no such device" in blob or "network is unreachable" in blob):
-        msg = f"iface {iface}: {stderr.strip() or msg}"
-    return {"ok": False, "ms": None, "message": msg, "wall_clock_ms": wall}
+    return {"ok": False, "ms": None, "message": "нет ответа", "wall_clock_ms": wall}
 
 
 def collect_servers_status(

@@ -46,6 +46,8 @@ httptools==0.9.0
     # via uvicorn
 httpx==0.29.0
     # via anet-switcher
+icmplib==3.0.4
+    # via anet-switcher
 idna==3.21
     # via
     #   anyio

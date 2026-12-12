@@ -990,7 +990,7 @@ def servers_status(
     ),
     include_icmp: bool = Query(
         False,
-        description="Добавить по нодам icmp: один системный ping до хоста (без ANet); по умолчанию выкл.",
+        description="Добавить по нодам icmp: один ICMP echo (icmplib) до хоста; по умолчанию выкл.",
     ),
 ):
     """
@@ -1019,7 +1019,7 @@ def servers_status(
 def servers_observability(
     include_icmp: bool = Query(
         True,
-        description="Включить ICMP (системный ping) по каждой ноде; можно выключить в средах без ping/ICMP",
+        description="Включить ICMP (icmplib) по каждой ноде; выключить при отсутствии CAP_NET_RAW",
     ),
     include_speed: bool = Query(
         True,

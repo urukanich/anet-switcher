@@ -137,21 +137,69 @@ def test_collect_servers_status_off_disables_underlay(base_cfg, tmp_path, monkey
     assert seen_icmp == [None]
 
 
-def test_icmp_ping_probe_adds_iface_flag(monkeypatch):
-    monkeypatch.setattr("anet_switcher.observability.shutil.which", lambda _: "/bin/ping")
-    captured: list[list[str]] = []
+def test_icmp_ping_probe_icmplib_ok(monkeypatch):
+    host = MagicMock()
+    host.is_alive = True
+    host.avg_rtt = 1.2
+    captured: dict = {}
 
-    def fake_run(cmd, **_kw):
-        captured.append(list(cmd))
-        r = MagicMock()
-        r.returncode = 0
-        r.stdout = "64 bytes from 1.1.1.1: icmp_seq=1 time=1.2 ms\n"
-        r.stderr = ""
-        return r
+    def fake_ping(address, **kwargs):
+        captured["address"] = address
+        captured["kwargs"] = kwargs
+        return host
 
-    monkeypatch.setattr("anet_switcher.observability.subprocess.run", fake_run)
-    monkeypatch.setattr("anet_switcher.observability.platform.system", lambda: "Linux")
-    out = icmp_ping_probe("1.1.1.1", via_iface="eth0")
+    monkeypatch.setattr("icmplib.ping", fake_ping)
+    out = icmp_ping_probe("1.1.1.1")
     assert out["ok"] is True
-    assert "-I" in captured[0]
-    assert "eth0" in captured[0]
+    assert out["ms"] == 1
+    assert out["message"] == "OK"
+    assert captured["address"] == "1.1.1.1"
+    assert captured["kwargs"].get("count") == 1
+    assert captured["kwargs"].get("privileged") is True
+    assert captured["kwargs"].get("source") is None
+
+
+def test_icmp_ping_probe_via_iface_passes_source(monkeypatch):
+    host = MagicMock()
+    host.is_alive = True
+    host.avg_rtt = 3.0
+    captured: dict = {}
+
+    def fake_ping(address, **kwargs):
+        captured.update(kwargs)
+        return host
+
+    monkeypatch.setattr("icmplib.ping", fake_ping)
+    monkeypatch.setattr("anet_switcher.observability.iface_ipv4_addrs", lambda _i: ["192.168.1.10"])
+    out = icmp_ping_probe("8.8.8.8", via_iface="eth0")
+    assert out["ok"] is True
+    assert captured.get("source") == "192.168.1.10"
+
+
+def test_icmp_ping_probe_permission_null(monkeypatch):
+    from icmplib import SocketPermissionError
+
+    def boom(*_a, **_k):
+        raise SocketPermissionError(True)
+
+    monkeypatch.setattr("icmplib.ping", boom)
+    out = icmp_ping_probe("1.1.1.1")
+    assert out["ok"] is None
+    assert "CAP_NET_RAW" in out["message"] or "прав" in out["message"]
+
+
+def test_icmp_ping_probe_no_reply(monkeypatch):
+    host = MagicMock()
+    host.is_alive = False
+    host.avg_rtt = 0
+    monkeypatch.setattr("icmplib.ping", lambda *_a, **_k: host)
+    out = icmp_ping_probe("1.1.1.1")
+    assert out["ok"] is False
+    assert out["message"] == "нет ответа"
+
+
+def test_icmp_ping_probe_iface_without_ip(monkeypatch):
+    monkeypatch.setattr("anet_switcher.observability.iface_ipv4_addrs", lambda _i: [])
+    out = icmp_ping_probe("1.1.1.1", via_iface="eth0")
+    assert out["ok"] is False
+    assert "IPv4" in out["message"]
