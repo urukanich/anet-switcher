@@ -170,6 +170,26 @@ def need_switch_for_policy(
     return True
 
 
+def failover_confirm_required(
+    *,
+    anet_ok: bool,
+    egress_ok: bool,
+    egress_matches: bool,
+) -> bool:
+    """
+    Нужны streak/grace перед сменой endpoint (анти-блип), если need_switch уже True.
+
+    - живой ANet + egress≠server (settle туннеля);
+    - совместный fail handshake+egress (типичный DNS/краткий обрыв → ложный RR).
+    Одиночный !anet_ok при живом matching egress сюда не входит (switcher_full — сразу).
+    """
+    if anet_ok and egress_ok and not egress_matches:
+        return True
+    if (not anet_ok) and (not egress_ok):
+        return True
+    return False
+
+
 def changes_client_endpoint(policy: str) -> bool:
     """False для client_native — только restart без правки client.toml."""
     return normalize_failover_policy(policy) != "client_native"

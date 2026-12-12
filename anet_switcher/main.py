@@ -47,6 +47,7 @@ from anet_switcher.double_vpn import service as double_vpn_service
 from anet_switcher.events import (
     changes_client_endpoint,
     configure_event_history,
+    failover_confirm_required,
     list_events,
     need_switch_for_policy,
     normalize_failover_policy,
@@ -91,7 +92,7 @@ log = logging.getLogger("anet-switcher")
 SINGLE_SERVER_RESTART_COOLDOWN_SEC = 90.0
 # После switch/restart туннель ещё может отдавать IP предыдущего сервера — не крутить round-robin сразу.
 EGRESS_SWITCH_GRACE_SEC = 120.0
-# Сколько подряд проверок с egress≠server (при anet_ok) нужно, чтобы снова переключить.
+# Сколько подряд confirmable-проверок (mismatch или joint ANet+egress fail) до смены endpoint.
 EGRESS_MISMATCH_STREAK_NEED = 2
 
 
@@ -256,6 +257,7 @@ _state = {
     "switch_history": [],
     "monitor_started_at": None,
     "egress_mismatch_streak": 0,
+    "joint_fail_streak": 0,
 }
 _state_lock = threading.Lock()
 
@@ -628,12 +630,23 @@ def _run_check_loop():
                 egress_matches=egress_matches,
             )
 
+            confirmable = failover_confirm_required(
+                anet_ok=anet_ok,
+                egress_ok=egress_ok,
+                egress_matches=egress_matches,
+            )
             with _state_lock:
-                if egress_ok and not egress_matches:
+                if anet_ok and egress_ok and not egress_matches:
                     _state["egress_mismatch_streak"] = int(_state.get("egress_mismatch_streak") or 0) + 1
+                    _state["joint_fail_streak"] = 0
+                elif (not anet_ok) and (not egress_ok):
+                    _state["joint_fail_streak"] = int(_state.get("joint_fail_streak") or 0) + 1
+                    _state["egress_mismatch_streak"] = 0
                 else:
                     _state["egress_mismatch_streak"] = 0
-                streak = int(_state.get("egress_mismatch_streak") or 0)
+                    _state["joint_fail_streak"] = 0
+                mismatch_streak = int(_state.get("egress_mismatch_streak") or 0)
+                joint_streak = int(_state.get("joint_fail_streak") or 0)
                 _state["current_server"] = current_address
                 _state["egress_ip"] = egress_ip if egress_ok else None
                 _state["server_ip"] = server_ip
@@ -649,28 +662,72 @@ def _run_check_loop():
                     egress_ip,
                 )
 
-            # Только egress≠server при живом ANet: ждём settle туннеля (иначе round-robin thrash).
-            if need_switch and anet_ok and egress_ok and not egress_matches:
+            # Confirmable: mismatch (settle) или joint ANet+egress fail (анти-блип DNS/timeout).
+            if need_switch and confirmable:
                 grace_left = _egress_switch_grace_remaining()
                 if grace_left > 0:
                     log.info(
-                        "egress %s != server %s — grace ещё %.0f с после switch/restart, не переключаем",
-                        egress_ip,
-                        server_ip,
+                        "failover confirm — grace ещё %.0f с после switch/restart, не переключаем "
+                        "(anet_ok=%s egress_ok=%s match=%s)",
                         grace_left,
+                        anet_ok,
+                        egress_ok,
+                        egress_matches,
                     )
                     time.sleep(interval)
                     continue
+                streak = mismatch_streak if (anet_ok and egress_ok) else joint_streak
                 if streak < EGRESS_MISMATCH_STREAK_NEED:
                     log.info(
-                        "egress %s != server %s — streak %s/%s, ждём подтверждения",
-                        egress_ip,
-                        server_ip,
+                        "failover confirm — streak %s/%s, ждём (anet_ok=%s egress_ok=%s match=%s)",
                         streak,
                         EGRESS_MISMATCH_STREAK_NEED,
+                        anet_ok,
+                        egress_ok,
+                        egress_matches,
                     )
                     time.sleep(interval)
                     continue
+
+            if need_switch and (not anet_ok) and (not egress_ok):
+                # Один повтор egress перед RR: частый DNS-блип вместе с handshake timeout.
+                egress_ok2, egress_ip2 = get_egress_ip(
+                    egress_url,
+                    timeout_sec=egress_timeout,
+                    via_iface=via_iface,
+                )
+                egress_matches2 = bool(egress_ok2 and server_ip and (egress_ip2.strip() == server_ip.strip()))
+                if egress_ok2 and egress_matches2:
+                    log.info(
+                        "egress retry ok (%s == server) — отмена switch после joint fail",
+                        egress_ip2,
+                    )
+                    with _state_lock:
+                        _state["joint_fail_streak"] = 0
+                        _state["egress_ok"] = True
+                        _state["egress_ip"] = egress_ip2
+                        _state["anet_ok"] = anet_ok
+                    time.sleep(interval)
+                    continue
+                if egress_ok2 and not egress_matches2:
+                    log.info(
+                        "egress retry: %s != server %s — продолжаем как mismatch/align",
+                        egress_ip2,
+                        server_ip,
+                    )
+                    egress_ok = True
+                    egress_ip = egress_ip2
+                    egress_matches = False
+                    need_switch = need_switch_for_policy(
+                        policy,
+                        anet_ok=anet_ok,
+                        egress_ok=egress_ok,
+                        egress_matches=egress_matches,
+                    )
+                    with _state_lock:
+                        _state["joint_fail_streak"] = 0
+                        _state["egress_ok"] = True
+                        _state["egress_ip"] = egress_ip
 
             if need_switch:
                 reason_parts = []
@@ -696,6 +753,7 @@ def _run_check_loop():
                     with _state_lock:
                         _state["last_single_server_restart_at"] = time.time()
                         _state["egress_mismatch_streak"] = 0
+                        _state["joint_fail_streak"] = 0
                         if ok:
                             _state["last_error"] = None
                         else:
@@ -756,6 +814,7 @@ def _run_check_loop():
                             _state["current_server"] = next_addr
                             _state["last_error"] = None
                             _state["egress_mismatch_streak"] = 0
+                            _state["joint_fail_streak"] = 0
                             _state["last_single_server_restart_at"] = time.time()
                         _record_switch(cfg, current_address, next_addr, reason=reason_full)
                         emit_event(
@@ -782,6 +841,7 @@ def _run_check_loop():
                                 _state["current_server"] = next_addr
                                 _state["last_error"] = None
                                 _state["egress_mismatch_streak"] = 0
+                                _state["joint_fail_streak"] = 0
                                 _state["last_single_server_restart_at"] = time.time()
                             _record_switch(cfg, current_address, next_addr, reason=reason_full)
                             log.info(
@@ -1859,6 +1919,7 @@ def status(
     s.pop("last_single_server_restart_at", None)
     s.pop("monitor_started_at", None)
     s.pop("egress_mismatch_streak", None)
+    s.pop("joint_fail_streak", None)
     s["single_server"] = len(servers) == 1
     s["can_switch"] = len(servers) > 1 and changes_client_endpoint(policy)
     s["failover_policy"] = policy

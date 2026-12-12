@@ -10,6 +10,10 @@
 - **`probe_via_iface`** / **`ANET_PROBE_VIA_IFACE`**: пробы пула с underlay **по умолчанию** (`double_vpn_lan_iface` / `eth0`; `off` — default route); egress-check по-прежнему через TUN (`egress_via_iface`)
 - ICMP в **`/servers/status`** / **`observability`**: **icmplib** вместо системного `ping` (нужен `CAP_NET_RAW`; без `iputils-ping` в образе)
 
+### Changed
+
+- Failover: streak/grace и один retry egress перед switch при совместном fail handshake+egress (меньше ложных RR→`align_egress`); явный mismatch при живом туннеле без замедления сверх прежнего confirm
+
 ## [0.9.0] — 2026-12-05
 
 ### Added

@@ -20,6 +20,8 @@
 
 При **`egress_first`** / **`client_native`** один лишь неуспешный handshake при **совпавшем** egress сервер **не** меняет. Поле **`anet`** в **GET /servers/status** — диагностика.
 
+Перед сменой endpoint при **живом mismatch** (ANet+egress ок, IP ≠ server) и при **совместном fail** (handshake и egress оба плохие) действуют **streak** (2 подряд проверки) и **grace** (~120 с после switch/restart) — чтобы краткий DNS/timeout-блип не крутил round-robin. После подтверждённого joint-fail — **один повтор** egress-check; если egress ожил и совпал с server — switch отменяется. Одиночный `!anet_ok` при живом matching egress в **`switcher_full`** по-прежнему сразу.
+
 ### ANet ≥0.7 и обратная совместимость
 
 | Слой | Поведение |
@@ -101,7 +103,7 @@ sudo nano /opt/anet-client/switcher.toml
 - **servers** — список `host:port` (или `quic://host:port` / другой DSN) в порядке round-robin; в API всегда `host:port`.
 - **client_toml_dsn_scheme** — схема для авто-`[[servers]].dsn`, если в записи `servers` нет `://` (по умолчанию **`quic`**).
 - **check_interval_sec** — интервал проверки (секунды), не меньше 15.
-- **egress_check_url** — URL, возвращающий только внешний IP (например `https://api.ipify.org`). Резолв имени в URL идёт обычным системным DNS: при глитче резолвера проверка может дать `Temporary failure in name resolution` и вместе с таймаутом ANet спровоцировать failover (см. ROADMAP **D.7** / **D.9**).
+- **egress_check_url** — URL, возвращающий только внешний IP (например `https://api.ipify.org`). Резолв имени в URL идёт обычным системным DNS: при глитче резолвера проверка может дать `Temporary failure in name resolution`; joint-fail с таймаутом ANet смягчается streak/grace/retry (см. выше), устойчивый резолв — ROADMAP **D.9**.
 - **egress_via_iface** — iface TUN для egress-check (default **`anet-client`**; пусто/`off` — не требовать). Не путать с **`probe_via_iface`**.
 - **probe_via_iface** — underlay iface для проб пула (**GET /servers/status**, **/servers/observability**: ANet handshake, SSH, ICMP, TCP RTT, bandwidth SSH). **По умолчанию включено:** пусто → **`double_vpn_lan_iface`** или **`eth0`**. Явно **`off`** — default route (standby могут идти через ANet TUN). Env: **`ANET_PROBE_VIA_IFACE`**. Egress IP по-прежнему через TUN (`egress_via_iface`). Если физический NIC называется иначе (`ens3`, `enp1s0`, `eno1`, …) — задайте **`probe_via_iface`** (и при Double VPN — **`double_vpn_lan_iface`**) вручную: `ip -br link` / `ip route`. Иначе пробы упадут с ошибкой bind к несуществующему `eth0`.
 - **failover_policy** — `egress_first` | `switcher_full` | `client_native` (по умолчанию **`egress_first`**).
@@ -386,7 +388,7 @@ uv run pytest
   1. Читается текущий endpoint из `client.toml` (первый `[[servers]].dsn` → `host:port`, иначе `[main] address`).
   2. Проверяется ANet handshake до этого адреса (по ключам из того же toml).
   3. Запрашивается текущий внешний IP по `egress_check_url` и сравнивается с IP текущего сервера (резолв хоста).
-- Если сработали основания по **`failover_policy`** (см. выше): при **`egress_first`** / **`switcher_full`** и **нескольких** адресах в `servers` сначала ищется сервер с IP = фактический egress (типичный случай после native `[[servers]]` failover клиента) — endpoint в `client.toml` выравнивается на него; при живом ANet restart не делается. Если egress не из пула — следующий round-robin + restart. При **`client_native`** (или одном сервере) — только restart без смены endpoint.
+- Если сработали основания по **`failover_policy`** (см. выше) и пройдены streak/grace (для mismatch и joint ANet+egress fail; для joint — ещё retry egress): при **`egress_first`** / **`switcher_full`** и **нескольких** адресах в `servers` сначала ищется сервер с IP = фактический egress (типичный случай после native `[[servers]]` failover клиента) — endpoint в `client.toml` выравнивается на него; при живом ANet restart не делается. Если egress не из пула — следующий round-robin + restart. При **`client_native`** (или одном сервере) — только restart без смены endpoint.
 - Перезапуск без смены endpoint — не чаще чем раз в ~90 с.
 
 Для отказоустойчивости при сбоях одной ноды в конфиге лучше указывать **как минимум два** разных сервера в `servers` (кроме режима **`client_native`**, где failover ведёт сам клиент).

@@ -3,7 +3,12 @@ from anet_switcher.checker import (
     pick_failover_target,
     server_matching_egress,
 )
-from anet_switcher.events import changes_client_endpoint, need_switch_for_policy, normalize_failover_policy
+from anet_switcher.events import (
+    changes_client_endpoint,
+    failover_confirm_required,
+    need_switch_for_policy,
+    normalize_failover_policy,
+)
 
 
 def test_normalize_failover_policy():
@@ -81,6 +86,16 @@ def test_client_native_same_criteria_as_egress_first_but_no_endpoint_change():
     )
     assert changes_client_endpoint("client_native") is False
     assert changes_client_endpoint("egress_first") is True
+
+
+def test_failover_confirm_required_mismatch_and_joint_fail():
+    assert failover_confirm_required(anet_ok=True, egress_ok=True, egress_matches=False) is True
+    assert failover_confirm_required(anet_ok=False, egress_ok=False, egress_matches=False) is True
+    # handshake down, but egress matches — не confirm (для switcher_full switch сразу)
+    assert failover_confirm_required(anet_ok=False, egress_ok=True, egress_matches=True) is False
+    assert failover_confirm_required(anet_ok=True, egress_ok=True, egress_matches=True) is False
+    # egress down, handshake ok — need_switch false for egress_first; confirm тоже false
+    assert failover_confirm_required(anet_ok=True, egress_ok=False, egress_matches=False) is False
 
 
 def test_server_matching_egress_by_ip():
