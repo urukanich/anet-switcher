@@ -137,11 +137,27 @@ def test_client_service_action_routes_to_systemd(monkeypatch, base_cfg):
 
 def test_restart_anet_client_accepts_cfg(monkeypatch, base_cfg):
     called = []
+    heals: list[str] = []
 
     def fake_csa(cfg, action, timeout_sec=60.0):
         called.append((action, timeout_sec))
         return True, "ok"
 
     monkeypatch.setattr("anet_switcher.checker.client_service_action", fake_csa)
+    monkeypatch.setattr(
+        "anet_switcher.docker_lan.maybe_reapply_docker_lan_routes",
+        lambda cfg: heals.append("lan") or {"ok": True, "skipped": True},
+    )
+    monkeypatch.setattr(
+        "anet_switcher.double_vpn.routing.maybe_reapply_wg_endpoint_routing",
+        lambda cfg: heals.append("fwmark") or {"ok": True, "skipped": True},
+    )
+    monkeypatch.setattr(
+        "anet_switcher.double_vpn.routing.maybe_reapply_host_on_wan",
+        lambda cfg: heals.append("how") or {"ok": True, "skipped": True},
+    )
+    monkeypatch.setattr("time.sleep", lambda _s: None)
     ok, _ = restart_anet_client(base_cfg)
     assert ok and called[0][0] == "restart"
+    assert heals.count("fwmark") >= 1
+    assert heals.count("lan") >= 1

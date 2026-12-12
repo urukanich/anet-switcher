@@ -194,8 +194,10 @@ def test_icmp_ping_probe_no_reply(monkeypatch):
     host.avg_rtt = 0
     monkeypatch.setattr("icmplib.ping", lambda *_a, **_k: host)
     out = icmp_ping_probe("1.1.1.1")
-    assert out["ok"] is False
-    assert out["message"] == "нет ответа"
+    assert out["ok"] is None
+    assert out.get("soft") is True
+    assert out.get("filtered") is True
+    assert "filtered" in out["message"] or "нет ответа" in out["message"]
 
 
 def test_icmp_ping_probe_iface_without_ip(monkeypatch):

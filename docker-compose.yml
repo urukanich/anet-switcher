@@ -24,10 +24,12 @@ services:
     ports:
       - "${ANET_SWITCHER_API_PORT:-8765}:8765"
       # Host и container port = listen WG. Задайте ANET_DOUBLE_VPN_PORT в .env рядом с compose
-      # (interpolation не читает service.environment). Нестандартный набор портов в override:
-      # ports: !override
+      # (interpolation не читает service.environment; sync с double_vpn_listen_port в switcher.toml —
+      # scripts/update-docker-switcher.sh / migrate-host-to-docker.sh). Нестандартный набор портов
+      # в override: ports: !override (иначе склейка оставит лишний 51820).
       - "${ANET_DOUBLE_VPN_PORT:-51820}:${ANET_DOUBLE_VPN_PORT:-51820}/udp"
-      # Опц. alt UDP (double_vpn_alt_ports, часто 443) — раскомментируйте при необходимости:
+      # Alt UDP (double_vpn_alt_ports, часто 443): REDIRECT внутри netns бесполезен без publish.
+      # Раскомментируйте или добавьте в override под ports: !override:
       # - "443:443/udp"
     environment:
       ANET_CLIENT_RUNTIME: process

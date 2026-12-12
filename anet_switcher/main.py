@@ -158,6 +158,17 @@ async def lifespan(app: FastAPI):
             log.warning("docker LAN return-path: %s", lan.get("error") or lan)
     except Exception as e:
         log.debug("docker LAN return-path startup: %s", e)
+
+    def _delayed_docker_lan_heal() -> None:
+        # ANet /1 часто появляется после старта процесса — добить return-path.
+        for delay in (2.0, 8.0, 20.0):
+            time.sleep(delay)
+            try:
+                _heal_double_vpn_routing(load_config(), after=f"startup+{int(delay)}s")
+            except Exception as ex:
+                log.debug("delayed docker LAN heal: %s", ex)
+
+    threading.Thread(target=_delayed_docker_lan_heal, daemon=True).start()
     yield
     # shutdown: daemon-поток завершится с процессом
 

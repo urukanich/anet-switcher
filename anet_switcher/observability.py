@@ -100,9 +100,18 @@ def icmp_ping_probe(
             "ok": True,
             "ms": int(round(float(rtt))) if rtt is not None else wall,
             "message": "OK",
+            "soft": False,
             "wall_clock_ms": wall,
         }
-    return {"ok": False, "ms": None, "message": "нет ответа", "wall_clock_ms": wall}
+    # Нет echo — на VPS часто фильтр ICMP при живых ANet/SSH. Soft: не красить ноду «down».
+    return {
+        "ok": None,
+        "ms": None,
+        "message": "нет ответа (возможно ICMP filtered)",
+        "soft": True,
+        "filtered": True,
+        "wall_clock_ms": wall,
+    }
 
 
 def collect_servers_status(
@@ -152,6 +161,8 @@ def collect_servers_status(
             "server": endpoint,
             "anet": {"ok": anet_ok, "message": anet_msg, "ms": anet_ms},
             "ssh": {"ok": ssh_ok, "message": ssh_msg, "ms": ssh_ms},
+            # Доступность ноды — только ANet/SSH; ICMP soft и не влияет.
+            "reachable": bool(anet_ok or ssh_ok),
         }
         if include_icmp:
             row["icmp"] = icmp_ping_probe(host, timeout_sec=icmp_timeout_sec, via_iface=probe_via)

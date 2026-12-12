@@ -58,7 +58,7 @@ mkdir -p data/state
 sudo docker compose up -d --build
 ```
 
-Кабинет: **`http://<host>:8765/ui/`** (порт из compose). Double VPN: **`ANET_DOUBLE_VPN=1`**, Endpoint в `.conf` = **IP/DNS хоста** + published UDP; `wireguard-tools` уже в образе. На bridge после ANet `/1` LAN API держит **`docker_lan_routes`**; на образе без этого фикса добавьте LAN-префикс хоста в **`exclude_route_for`** локального **`client.toml`**. Подробности — **[docs/manual.md](docs/manual.md)** → Docker.
+Кабинет: **`http://<host>:8765/ui/`** (порт из compose). Double VPN: **`ANET_DOUBLE_VPN=1`**, Endpoint в `.conf` = **IP/DNS хоста** + published UDP; `wireguard-tools` уже в образе. На bridge после ANet `/1` LAN API держит **`docker_lan_routes`** (узкий `/24` из endpoint); **apply-client** сохраняет LAN excludes. Подробности — **[docs/manual.md](docs/manual.md)** → Docker.
 
 Уже крутите свитчер на **systemd** и хотите уйти в контейнер: **`scripts/migrate-host-to-docker.sh`** (на хосте от root).
 

@@ -103,6 +103,28 @@ def test_status_needs_reapply_when_main_has_half(monkeypatch):
     assert "0.0.0.0/1" in st["main_anet_routes"]
 
 
+def test_status_needs_reapply_when_table_empty(monkeypatch):
+    """ok=false + needs_reapply=true при пустой ANet-table / missing from."""
+
+    def fake_run(cmd, check=False):
+        if cmd[:4] == ["ip", "-4", "route", "show"] and "main" in cmd and "default" not in cmd:
+            return 0, "default via 192.168.1.1 dev eth0\n", ""
+        if "default" in cmd and "main" in cmd:
+            return 0, "default via 192.168.1.1 dev eth0", ""
+        if cmd[:3] == ["ip", "rule", "show"]:
+            return 0, "150: from all iif wg0 lookup 51821\n", ""
+        if "table" in cmd and "51821" in cmd:
+            return 0, "", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(rt, "_run", fake_run)
+    st = rt.host_on_wan_status(_cfg())
+    assert st["ok"] is False
+    assert st["needs_reapply"] is True
+    assert st["rule_from_subnet"] is False
+    assert not st["anet_table_routes"]
+
+
 def test_maybe_reapply_calls_apply(monkeypatch):
     monkeypatch.setattr(
         rt,

@@ -58,6 +58,8 @@ def test_status_needs_reapply_when_lan_via_tun(monkeypatch):
     def fake_run(cmd):
         if cmd[:5] == ["ip", "-4", "route", "show", "dev"]:
             return 0, "172.18.0.0/16 proto kernel scope link src 172.18.0.2\n", ""
+        if cmd[:4] == ["ip", "-4", "route", "show"] and "table" in cmd:
+            return 0, "", ""
         if cmd[:4] == ["ip", "-4", "route", "show"]:
             return 0, "", ""
         return 0, "default via 172.18.0.1 dev eth0\n", ""
@@ -77,3 +79,22 @@ def test_status_needs_reapply_when_lan_via_tun(monkeypatch):
 def test_disabled_by_config(monkeypatch):
     monkeypatch.setattr(dl, "running_in_docker", lambda: True)
     assert dl.docker_lan_enabled(_cfg(docker_lan_routes=False)) is False
+
+
+def test_empty_cidrs_prefer_endpoint_slash24():
+    cfg = _cfg(docker_lan_cidrs="")
+    assert dl.docker_lan_cidrs(cfg) == ["192.168.1.0/24"]
+    assert dl.cidr_from_double_vpn_endpoint(cfg) == "192.168.1.0/24"
+
+
+def test_empty_cidrs_fallback_rfc1918_without_private_endpoint():
+    cfg = _cfg(docker_lan_cidrs="", double_vpn_endpoint="vpn.example.com:51820")
+    assert dl.docker_lan_cidrs(cfg) == list(dl.DEFAULT_LAN_CIDRS)
+
+
+def test_merge_exclude_route_for_adds_lan():
+    text = '[main]\naddress = "x"\nexclude_route_for = ["10.0.0.0/8"]\n'
+    new, added = dl.merge_exclude_route_for(text, ["192.168.1.0/24", "10.0.0.0/8"])
+    assert added == ["192.168.1.0/24"]
+    assert "192.168.1.0/24" in new
+    assert dl.parse_exclude_route_for(new) == ["10.0.0.0/8", "192.168.1.0/24"]

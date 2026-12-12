@@ -677,10 +677,14 @@ def apply_client_template(
         _audit_apply(o)
         return o
     text = str(body)
+    # client.toml — только синтаксис TOML (не семантика server.toml).
     try:
-        _validate_rendered_server_toml(text)
-    except ValueError as e:
-        o = {"ok": False, "error": str(e), "template_name": name}
+        tomllib = _load_tomllib()
+        parsed = tomllib.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("корень client.toml должен быть таблицей")
+    except Exception as e:
+        o = {"ok": False, "error": f"невалидный TOML шаблона клиента: {e}", "template_name": name}
         _audit_apply(o)
         return o
     ct_path = Path(cfg.get("client_toml_path") or "").expanduser()
@@ -688,6 +692,40 @@ def apply_client_template(
         o = {"ok": False, "error": "не задан client_toml_path в конфиге", "template_name": name}
         _audit_apply(o)
         return o
+
+    from anet_switcher.docker_lan import (
+        merge_exclude_route_for,
+        parse_exclude_route_for,
+        suggested_lan_exclude_prefixes,
+    )
+
+    # Preserve LAN excludes: существующий client.toml + hint из endpoint / docker_lan.
+    preserve: list[str] = []
+    if ct_path.is_file():
+        try:
+            preserve.extend(parse_exclude_route_for(ct_path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            pass
+    preserve.extend(suggested_lan_exclude_prefixes(cfg))
+    # Только private IPv4 — не тащим случайный мусор из шаблона/старого файла без валидации сети.
+    import ipaddress as _ip
+
+    cleaned: list[str] = []
+    for p in preserve:
+        try:
+            net = _ip.ip_network(p, strict=False)
+        except ValueError:
+            continue
+        if net.version == 4 and (net.is_private or net.is_link_local):
+            s = str(net)
+            if s not in cleaned:
+                cleaned.append(s)
+    text, lan_merged = merge_exclude_route_for(text, cleaned)
+    lan_note = {
+        "preserved_or_added": lan_merged,
+        "exclude_route_for": parse_exclude_route_for(text),
+    }
+
     if dry_run:
         from anet_switcher.checker import analyze_client_toml_text
 
@@ -700,6 +738,7 @@ def apply_client_template(
             "rendered_preview": preview,
             "rendered_bytes": len(text.encode("utf-8")),
             "client_toml_format": analyze_client_toml_text(text),
+            "lan_excludes": lan_note,
         }
         _audit_apply(o)
         return o
@@ -742,6 +781,7 @@ def apply_client_template(
             "restarted": False,
             "client_toml_format": fmt,
             "servers_ensured": ens,
+            "lan_excludes": lan_note,
         }
         _audit_apply(o)
         return o
@@ -756,6 +796,7 @@ def apply_client_template(
             "restarted": False,
             "client_toml_format": fmt,
             "servers_ensured": ens,
+            "lan_excludes": lan_note,
         }
         _audit_apply(o)
         return o
@@ -767,6 +808,7 @@ def apply_client_template(
         "restart_message": msg,
         "client_toml_format": fmt,
         "servers_ensured": ens,
+        "lan_excludes": lan_note,
     }
     _audit_apply(o)
     return o

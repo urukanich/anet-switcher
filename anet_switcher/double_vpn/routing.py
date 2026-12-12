@@ -742,7 +742,10 @@ def host_on_wan_status(cfg: dict) -> dict[str, Any]:
     has_from = bool(subnet) and _rule_present(rules_s, f"from {subnet}") and str(table) in rules_s
     _cd, def_out, _ = _run(["ip", "-4", "route", "show", "default", "table", "main"])
     main_via_lan = lan in (def_out or "") and anet not in (def_out or "")
-    needs_reapply = enabled and (bool(main_anet) or not main_via_lan or not has_iif)
+    # Пустая ANet-table / нет from <subnet> тоже требуют heal (раньше needs_reapply=false при ok=false).
+    needs_reapply = enabled and (
+        bool(main_anet) or not main_via_lan or not has_iif or not table_has or (bool(subnet) and not has_from)
+    )
     ok = (not enabled) or (not main_anet and main_via_lan and has_iif and (has_from or not subnet) and table_has)
     return {
         "enabled": enabled,

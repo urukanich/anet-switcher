@@ -1502,11 +1502,21 @@ def restart_anet_client(cfg_or_service: dict | str, service_name: str | None = N
         ok, msg = client_service_action(cfg_or_service, "restart", timeout_sec=30.0)
         if ok:
             try:
-                from anet_switcher.docker_lan import maybe_reapply_docker_lan_routes
-                from anet_switcher.double_vpn.routing import maybe_reapply_host_on_wan
+                import time as _time
 
-                maybe_reapply_docker_lan_routes(cfg_or_service)
-                maybe_reapply_host_on_wan(cfg_or_service)
+                from anet_switcher.docker_lan import maybe_reapply_docker_lan_routes
+                from anet_switcher.double_vpn.routing import (
+                    maybe_reapply_host_on_wan,
+                    maybe_reapply_wg_endpoint_routing,
+                )
+
+                # ANet /1 и сброс fwmark появляются чуть после restart — два прохода.
+                for _delay in (0.0, 0.8):
+                    if _delay:
+                        _time.sleep(_delay)
+                    maybe_reapply_docker_lan_routes(cfg_or_service)
+                    maybe_reapply_wg_endpoint_routing(cfg_or_service)
+                    maybe_reapply_host_on_wan(cfg_or_service)
             except Exception:
                 pass
         return ok, msg

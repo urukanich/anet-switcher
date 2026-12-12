@@ -201,9 +201,9 @@ state_switch_history_max = 20
 # По умолчанию в контейнере RFC1918 → underlay gateway (eth0). systemd на хосте не трогает.
 # Env: ANET_DOCKER_LAN_ROUTES, ANET_DOCKER_LAN_CIDRS
 # docker_lan_routes = true
-# docker_lan_cidrs = ""   # пусто = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+# docker_lan_cidrs = ""   # пусто: /24 из private double_vpn_endpoint, иначе RFC1918
 # Образ без docker_lan_routes: в локальном client.toml добавьте LAN хоста в exclude_route_for,
-# например "192.168.1.0/24". apply-client из шаблона без этого префикса снимет обход.
+# например "192.168.1.0/24". apply-client merge'ит LAN excludes (endpoint + старый client.toml).
 
 # --- Runtime удалённых anet-server ---
 # systemd (default) | docker — bootstrap/apply/restart и POST /servers/migrate-to-docker.

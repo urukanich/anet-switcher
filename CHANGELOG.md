@@ -7,14 +7,19 @@
 
 ### Fixed
 
-- Docker bridge: LAN return-path (`docker_lan_routes`) — RFC1918 через underlay gateway, иначе после ANet `/1` ответы published API/UI уходят в TUN. Heal на старте, в check-loop и после restart anet-client. **GET /status** → `docker_lan_routing`
+- Docker bridge: LAN return-path (`docker_lan_routes`) — узкий `/24` из private `double_vpn_endpoint` (иначе RFC1918 / `docker_lan_cidrs`) через underlay gateway; иначе после ANet `/1` ответы published API/UI уходят в TUN. Heal на старте (delayed 2/8/20s), в check-loop и после restart anet-client. **GET /status** → `docker_lan_routing`
 - Compose publish WG: host и container port оба из `ANET_DOUBLE_VPN_PORT` (раньше container всегда 51820)
+- **O.3**: `restart_anet_client` reapply fwmark→LAN (`maybe_reapply_wg_endpoint_routing`), не только docker_lan / host_on_wan
+- **O.4**: `host_on_wan_status.needs_reapply` при пустой ANet-table / missing `from <subnet>`
+- **O.2**: **`POST /servers/config/apply-client`** merge LAN `exclude_route_for` (старый client.toml + `/24` из endpoint); валидация шаблона — синтаксис TOML, не семантика server.toml
+- **O.1**: ICMP без ответа → `ok: null` + `soft`/`filtered` (не hard-fail); у ноды **`reachable`** только по ANet/SSH
+- **O.5/O.7**: update-скрипт sync `ANET_DOUBLE_VPN_PORT` из TOML, авто `ports: !override`, WARN без publish alt UDP; LAN `/health` по private `hostname -I` (hairpin → WARN, не exit 1)
 
 ### Added
 
 - **`scripts/update-docker-switcher.sh`**: checkout релизного тега, compose build/up, проверка localhost и LAN `/health`
 - Миграция Docker пишет `.env` + `ports: !override`, чтобы не склеивать лишний publish 51820
-- Документация: Docker bridge и **`client.toml`** — LAN в **`exclude_route_for`** как обход до **`docker_lan_routes`**; **apply-client** может снять этот префикс
+- Документация: Docker bridge и **`client.toml`** — LAN в **`exclude_route_for`**; apply-client сохраняет LAN excludes
 
 ## [0.10.0] — 2026-12-12
 
