@@ -39,9 +39,7 @@ def bandwidth_probe_ssh(cfg: dict, host: str) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     try:
-        code, out_b, err_b = run_remote_command_bytes(
-            host, ssh_port, user, key_path, cmd, timeout, via_iface=probe_via
-        )
+        code, out_b, err_b = run_remote_command_bytes(host, ssh_port, user, key_path, cmd, timeout, via_iface=probe_via)
     except Exception as e:
         return {"ok": False, "message": str(e), "megabytes": mb, "expected_bytes": expected}
 

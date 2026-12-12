@@ -127,9 +127,7 @@ def collect_servers_status(
 
         t0 = time.perf_counter()
         anet_ok, anet_msg = (
-            check_anet_reachable(host, anet_port, keys, via_iface=probe_via)
-            if keys
-            else (False, "нет ключей")
+            check_anet_reachable(host, anet_port, keys, via_iface=probe_via) if keys else (False, "нет ключей")
         )
         anet_ms = int((time.perf_counter() - t0) * 1000)
 
