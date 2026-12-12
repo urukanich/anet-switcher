@@ -7,16 +7,24 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import os
 import re
 import signal
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse, urlunparse
 
 NONCE_LEN = 12
 UDP_TIMEOUT = 10.0
+
+# Кэш резолва hostname для egress_check_url (анти DNS-блип).
+EGRESS_DNS_CACHE_TTL_SEC = 3600
+_egress_dns_lock = threading.Lock()
+_egress_dns_cache: dict[str, tuple[str, float]] = {}  # hostname -> (ip, monotonic_ts)
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
@@ -310,6 +318,96 @@ def route_output_dev(dest: str = "1.1.1.1") -> str | None:
     return None
 
 
+def clear_egress_dns_cache() -> None:
+    """Сброс process-wide кэша резолва (для тестов)."""
+    with _egress_dns_lock:
+        _egress_dns_cache.clear()
+
+
+def _is_ip_literal(host: str) -> bool:
+    h = (host or "").strip().strip("[]")
+    if not h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+def _egress_dns_cache_get(hostname: str) -> str | None:
+    now = time.monotonic()
+    with _egress_dns_lock:
+        hit = _egress_dns_cache.get(hostname)
+        if not hit:
+            return None
+        ip, ts = hit
+        if now - ts > EGRESS_DNS_CACHE_TTL_SEC:
+            return None
+        return ip
+
+
+def _egress_dns_cache_set(hostname: str, ip: str) -> None:
+    with _egress_dns_lock:
+        _egress_dns_cache[hostname] = (ip, time.monotonic())
+
+
+def _resolve_hostname_prefer_ipv4(hostname: str) -> str:
+    infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    if not infos:
+        raise socket.gaierror(socket.EAI_NONAME, f"no addr for {hostname}")
+    v4 = [i for i in infos if i[0] == socket.AF_INET]
+    chosen = (v4 or infos)[0]
+    return chosen[4][0]
+
+
+def _url_replace_host_with_ip(url: str, ip: str, *, port: int | None) -> str:
+    p = urlparse(url)
+    host = ip.strip()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is not None:
+        netloc = f"{host}:{int(port)}"
+    else:
+        netloc = host
+    path = p.path if p.path else ""
+    return urlunparse((p.scheme, netloc, path, p.params, p.query, p.fragment))
+
+
+def _http_get_text(
+    url: str,
+    timeout_sec: float,
+    *,
+    connect_ip: str | None = None,
+    server_hostname: str | None = None,
+) -> str:
+    """
+    GET → text. При connect_ip: коннект на IP, Host + TLS SNI = server_hostname.
+    """
+    import httpx
+
+    if not connect_ip or not server_hostname or _is_ip_literal(server_hostname):
+        with httpx.Client(timeout=timeout_sec) as client:
+            r = client.get(url)
+            r.raise_for_status()
+            return (r.text or "").strip()
+
+    p = urlparse(url)
+    ip_url = _url_replace_host_with_ip(url, connect_ip, port=p.port)
+    host_header = server_hostname
+    if p.port and not ((p.scheme == "https" and p.port == 443) or (p.scheme == "http" and p.port == 80)):
+        host_header = f"{server_hostname}:{int(p.port)}"
+    with httpx.Client(timeout=timeout_sec) as client:
+        r = client.request(
+            "GET",
+            ip_url,
+            headers={"Host": host_header},
+            extensions={"sni_hostname": server_hostname},
+        )
+        r.raise_for_status()
+        return (r.text or "").strip()
+
+
 def get_egress_ip(
     url: str,
     timeout_sec: float = 10.0,
@@ -322,6 +420,9 @@ def get_egress_ip(
     via_iface: если задан (обычно tun anet-client) — не считать успехом «голый» WAN:
     пока маршрут не через этот iface, возвращаем ok=False (иначе failover видит
     домашний IP и крутит серверы по кругу).
+
+    Hostname в URL резолвится отдельно; при DNS-блипе используется кэш IP
+    (TTL EGRESS_DNS_CACHE_TTL_SEC) с Host/SNI на исходное имя.
     """
     iface = (via_iface or "").strip()
     if iface and Path("/sys/class/net").is_dir():
@@ -331,11 +432,33 @@ def get_egress_ip(
         if dev != iface:
             return False, f"маршрут не через {iface} (dev={dev or '?'})"
     try:
-        import httpx
+        p = urlparse((url or "").strip())
+        hostname = p.hostname
+        if not hostname:
+            return False, "bad egress_check_url: no host"
 
-        r = httpx.get(url, timeout=timeout_sec)
-        r.raise_for_status()
-        return True, (r.text or "").strip()
+        if _is_ip_literal(hostname):
+            text = _http_get_text(url, timeout_sec)
+            return True, text
+
+        connect_ip: str | None = None
+        try:
+            connect_ip = _resolve_hostname_prefer_ipv4(hostname)
+            _egress_dns_cache_set(hostname, connect_ip)
+        except OSError as e:
+            cached = _egress_dns_cache_get(hostname)
+            if cached:
+                connect_ip = cached
+            else:
+                return False, str(e)
+
+        text = _http_get_text(
+            url,
+            timeout_sec,
+            connect_ip=connect_ip,
+            server_hostname=hostname,
+        )
+        return True, text
     except Exception as e:
         return False, str(e)
 

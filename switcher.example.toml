@@ -24,8 +24,7 @@ servers = [
 # Интервал проверки (секунды). Минимум в коде — 15.
 check_interval_sec = 60
 
-# URL для определения текущего внешнего IP (должен возвращать только IP).
-# Имя в URL резолвится системным DNS — глитч резолвера может дать ложный failover (ROADMAP D.9).
+# URL → только внешний IP. Hostname кэшируется (~1 ч) при DNS-блипе; запасной вариант — URL с IP в host.
 egress_check_url = "https://api.ipify.org"
 egress_check_timeout_sec = 10
 # Требовать маршрут через TUN перед egress-check (иначе домашний WAN даёт ложный mismatch).

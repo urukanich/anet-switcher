@@ -43,7 +43,10 @@ def persist_max(cfg: dict | None) -> int:
     if not cfg:
         return 5000
     try:
-        return max(0, int(cfg.get("event_persist_max") if cfg.get("event_persist_max") is not None else 5000))
+        raw = cfg.get("event_persist_max")
+        if raw is None:
+            return 5000
+        return max(0, int(raw))
     except (TypeError, ValueError):
         return 5000
 

@@ -13,6 +13,7 @@
 
 ### Changed
 
+- Egress-check: кэш резолва hostname (~1 ч) + HTTP на IP с Host/SNI при DNS-блипе (меньше ложных `egress` fail)
 - Failover: streak/grace и один retry egress перед switch при совместном fail handshake+egress (меньше ложных RR→`align_egress`); явный mismatch при живом туннеле без замедления сверх прежнего confirm
 
 ## [0.9.0] — 2026-12-05
