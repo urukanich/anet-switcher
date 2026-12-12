@@ -41,6 +41,7 @@ dev = [
   "mypy>=1.11.0",
   "pre-commit>=4.0.0",
   "types-paramiko>=3.4.0",
+  "httpx2>=0.1.0",  # Starlette TestClient (starlette≥1.10)
 ]
 
 [tool.hatch.build.targets.wheel]

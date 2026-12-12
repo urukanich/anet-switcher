@@ -160,7 +160,8 @@ state_switch_history_max = 20
 #      ANET_DOUBLE_VPN_ADDRESS, ANET_DOUBLE_VPN_ENDPOINT, ANET_DOUBLE_VPN_ENDPOINT_PUBLIC,
 #      ANET_DOUBLE_VPN_DNS, ANET_DOUBLE_VPN_ANET_IFACE, ANET_DOUBLE_VPN_LAN_IFACE,
 #      ANET_DOUBLE_VPN_FWMARK, ANET_DOUBLE_VPN_ALT_PORTS, ANET_DOUBLE_VPN_DB,
-#      ANET_DOUBLE_VPN_DATA_DIR, ANET_DOUBLE_VPN_AUTOSTART
+#      ANET_DOUBLE_VPN_DATA_DIR, ANET_DOUBLE_VPN_AUTOSTART, ANET_DOUBLE_VPN_HOST_ON_WAN,
+#      ANET_DOUBLE_VPN_ANET_TABLE
 # LAN и public Endpoint — один wg0; разные клиентские .conf (UI: LAN/Public). Дома — LAN Endpoint; LTE — public.
 # При start: fwmark ответов через LAN; alt_ports REDIRECT (нужен WAN DNAT на роутере).
 # double_vpn_enabled = false
@@ -172,9 +173,13 @@ state_switch_history_max = 20
 # double_vpn_endpoint_public = "vpn.example.com:64229"  # внешний Endpoint (?endpoint=public). Env: ANET_DOUBLE_VPN_ENDPOINT_PUBLIC
 # double_vpn_dns = "1.1.1.1,8.8.8.8"               # в клиентский .conf; если пусто — тот же default в коде
 # double_vpn_anet_iface = "anet-client"            # fallback: client_stats_network_iface
-# double_vpn_lan_iface = "eth0"                    # MASQUERADE WG→LAN; если NIC не eth0 — укажите своё имя (ens3/enp…)
-# double_vpn_fwmark = 51820                        # mark WG replies → LAN table (иначе LTE handshake уходит в ANet TUN)
-# double_vpn_alt_ports = "443"                     # UDP redirect → listen_port (на ASUS: WAN 443/udp → host:443)
+# double_vpn_lan_iface = "eth0"                    # Docker bridge: eth0 контейнера; systemd: физический NIC при необходимости
+# double_vpn_fwmark = 51820                        # mark WG replies → underlay table (иначе LTE handshake → ANet TUN)
+# double_vpn_alt_ports = "443"                     # UDP redirect → listen; в compose publish 443/udp
+# Endpoint в .conf = IP/DNS ХОСТА + published port (см. docker-compose.yml), не IP контейнера.
+# host_on_wan: делит только netns (контейнер/хост-процесс); Docker bridge и так не трогает маршруты машины.
+# double_vpn_host_on_wan = false                   # Env: ANET_DOUBLE_VPN_HOST_ON_WAN
+# double_vpn_anet_table = 51821                    # table для ANet /1 (не путать с fwmark 51820)
 # double_vpn_db = ""                              # default: <data_dir>/double-vpn.sqlite
 # double_vpn_data_dir = ""                        # default: рядом со state / /var/lib/.../double-vpn
 # double_vpn_autostart = false                    # поднять WG при старте API (нужны wireguard-tools)

@@ -66,7 +66,24 @@ def test_process_start_stop_restart(tmp_path, base_cfg, monkeypatch):
     assert not pid_file.exists()
 
 
-def test_get_egress_ip_via_iface_not_ready(monkeypatch):
+def test_get_egress_ip_via_iface_missing(monkeypatch):
+    class FakePath:
+        def __init__(self, p):
+            self.p = str(p)
+
+        def is_dir(self):
+            return self.p == "/sys/class/net"
+
+        def exists(self):
+            return False
+
+    monkeypatch.setattr("anet_switcher.checker.Path", FakePath)
+    ok, msg = get_egress_ip("https://api.ipify.org", via_iface="anet-client")
+    assert ok is False
+    assert "anet-client" in msg
+
+
+def test_get_egress_ip_via_iface_uses_bind(monkeypatch):
     class FakePath:
         def __init__(self, p):
             self.p = str(p)
@@ -78,10 +95,19 @@ def test_get_egress_ip_via_iface_not_ready(monkeypatch):
             return self.p == "/sys/class/net/anet-client"
 
     monkeypatch.setattr("anet_switcher.checker.Path", FakePath)
+    monkeypatch.setattr(
+        "anet_switcher.checker._resolve_hostname_prefer_ipv4",
+        lambda h: "198.51.100.7",
+    )
+    monkeypatch.setattr(
+        "anet_switcher.checker._http_get_text_via_iface",
+        lambda *a, **k: "203.0.113.9",
+    )
+    # main route via eth0 — раньше это был hard-fail; теперь bind path
     monkeypatch.setattr("anet_switcher.checker.route_output_dev", lambda dest="1.1.1.1": "eth0")
-    ok, msg = get_egress_ip("https://api.ipify.org", via_iface="anet-client")
-    assert ok is False
-    assert "anet-client" in msg
+    ok, ip = get_egress_ip("https://api.ipify.org", via_iface="anet-client")
+    assert ok is True
+    assert ip == "203.0.113.9"
 
 
 def test_pid_alive_false_for_zombie(monkeypatch):

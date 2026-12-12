@@ -1,9 +1,10 @@
-# Локальный свитчер + anet-client в одном контейнере.
+# Локальный свитчер + anet-client в одном контейнере (bridge — без network_mode: host).
 # Готовый образ в registry не публикуется — собираете сами: docker compose up -d --build
 # (дерево с релизного тега, не с master). Конфиги: ./data/switcher.toml + client.toml
 #
-# Сеть: 0.0.0.0 — доступ из LAN (не ломаем). Для недоверенной сети задайте:
-#   ANET_API_AUTH=1 ANET_API_BEARER_TOKEN=... в environment или .env
+# Сеть: контейнерный netns (ANet TUN + wg0 внутри). Маршруты хоста не трогаем.
+# Publish: API/UI и UDP WireGuard. Endpoint в клиентских .conf = IP/DNS ХОСТА + порт ниже
+# (не IP контейнера). Для недоверенной сети: ANET_API_AUTH=1 ANET_API_BEARER_TOKEN=...
 
 services:
   anet-switcher:
@@ -15,17 +16,21 @@ services:
     image: anet-switcher:local
     container_name: anet-switcher
     restart: unless-stopped
-    network_mode: host
     cap_add:
       - NET_ADMIN
       - NET_RAW
     devices:
       - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${ANET_SWITCHER_API_PORT:-8765}:8765"
+      # Double VPN listen (ANET_DOUBLE_VPN_PORT / double_vpn_listen_port)
+      - "${ANET_DOUBLE_VPN_PORT:-51820}:51820/udp"
+      # Опц. alt UDP (double_vpn_alt_ports, часто 443) — раскомментируйте при необходимости:
+      # - "443:443/udp"
     environment:
       ANET_CLIENT_RUNTIME: process
       ANET_SWITCHER_CONFIG: /opt/anet-client/switcher.toml
       ANET_CLIENT_TOML: /opt/anet-client/client.toml
-      # Слушать на всех интерфейсах — доступ из локальной сети
       ANET_SWITCHER_API_HOST: "0.0.0.0"
       ANET_SWITCHER_API_PORT: "8765"
       # Рекомендуется в LAN с недоверенными хостами (по умолчанию выкл. — совместимость):
@@ -33,11 +38,16 @@ services:
       # ANET_API_BEARER_TOKEN: "сгенерируйте-длинный-секрет"
       ANET_STATE_FILE: /var/lib/anet-switcher/state.json
       ANET_SERVER_CONFIG_DB: /var/lib/anet-switcher/anet-server-config.sqlite
-      # Double VPN (WireGuard → ANet): нужен wireguard-tools в образе (уже в Dockerfile).
+      # Underlay в контейнере — eth0 (docker bridge). Не host NIC (ens3/…).
+      # ANET_PROBE_VIA_IFACE: "eth0"
+      # ANET_DOUBLE_VPN_LAN_IFACE: "eth0"
+      # Double VPN (WireGuard → ANet внутри контейнера):
       # ANET_DOUBLE_VPN: "1"
-      # ANET_DOUBLE_VPN_ENDPOINT: "192.168.1.10:51820"
+      # ANET_DOUBLE_VPN_ENDPOINT: "192.168.1.10:51820"   # IP/DNS хоста + published port
       # ANET_DOUBLE_VPN_ENDPOINT_PUBLIC: "vpn.example.com:51820"
       # ANET_DOUBLE_VPN_AUTOSTART: "0"
+      # Опц. процессы контейнера через eth0, гости WG → ANet (не трогает сеть хоста):
+      # ANET_DOUBLE_VPN_HOST_ON_WAN: "1"
     volumes:
       - ./data:/opt/anet-client
       - ./data/state:/var/lib/anet-switcher

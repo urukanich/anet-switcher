@@ -11,7 +11,7 @@
 - Веб-кабинет **`/ui/`**, OpenAPI **`/docs`**
 - Docker fat-container (свитчер + anet-client); remote **`server_runtime=docker`**, migrate нод
 - Bootstrap / configure серверов по SSH, проверка и apply релизов ANet с GitHub
-- Опциональный **Double VPN**: WireGuard на хосте → NAT на ANet (peers, `.conf`/QR, LAN+public Endpoint, LTE/fwmark)
+- Опциональный **Double VPN**: WireGuard **в контейнере** → NAT на ANet (peers, `.conf`/QR, LAN+public Endpoint, LTE/fwmark)
 - Backup API, rate limit / confirm на опасные POST, audit с **actor**
 
 | Документ | Содержание |
@@ -29,7 +29,7 @@
 
 - **Ubuntu Server** (или близкий Debian), Docker **или** Python **3.10+** + **systemd**
 - Настроенный **anet-client** и общий **`client.toml`**; адреса из **`servers`** принимают те же ключи
-- Для Docker: **`NET_ADMIN`**, **`/dev/net/tun`**, обычно **`network_mode: host`**
+- Для Docker: **`NET_ADMIN`**, **`/dev/net/tun`**, **bridge** + publish портов (без **`network_mode: host`** — маршруты хоста не трогаем)
 
 ## Установка
 
@@ -58,7 +58,7 @@ mkdir -p data/state
 sudo docker compose up -d --build
 ```
 
-Кабинет: **`http://<host>:8765/ui/`**. Double VPN: в compose/env задайте **`ANET_DOUBLE_VPN=1`** (в образе уже есть `wireguard-tools`). Подробности — **[docs/manual.md](docs/manual.md)** → Docker.
+Кабинет: **`http://<host>:8765/ui/`** (порт из compose). Double VPN: **`ANET_DOUBLE_VPN=1`**, Endpoint в `.conf` = **IP/DNS хоста** + published UDP; `wireguard-tools` уже в образе. Подробности — **[docs/manual.md](docs/manual.md)** → Docker.
 
 Уже крутите свитчер на **systemd** и хотите уйти в контейнер: **`scripts/migrate-host-to-docker.sh`** (на хосте от root).
 
@@ -98,11 +98,11 @@ uv run ruff check . && uv run ruff format . && uv run mypy && uv run pytest
 
 ## Double VPN (опционально)
 
-WireGuard (`wg0`) на хосте свитчера: клиенты → WG → интернет через **anet-client**. По умолчанию выкл. (`double_vpn_enabled` / **`ANET_DOUBLE_VPN`**).
+WireGuard (`wg0`) **внутри fat-container** (не на netns хоста): клиенты → published UDP → WG → интернет через **anet-client**. По умолчанию выкл. (`double_vpn_enabled` / **`ANET_DOUBLE_VPN`**).
 
 - API **`/double-vpn/*`** и раздел UI
-- `.conf` / QR: Endpoint **LAN** или **public**; PSK; import из **`wg-quick`**
-- Мобильный LTE: ответы WG через LAN (**fwmark**); опц. **`double_vpn_alt_ports`** (UDP 443→listen)
+- `.conf` / QR: Endpoint **LAN** или **public** = адрес **хоста** + порт из compose; PSK; import из **`wg-quick`**
+- Мобильный LTE: ответы WG через контейнерный eth0 (**fwmark**); опц. **`double_vpn_alt_ports`** (UDP 443→listen, publish в compose)
 
 Подробности — **[docs/manual.md](docs/manual.md)** → Double VPN.
 

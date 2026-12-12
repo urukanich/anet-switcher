@@ -12,8 +12,11 @@ from typing import Any
 from anet_switcher.double_vpn import import_wg, store
 from anet_switcher.double_vpn.providers.base import DoubleVpnProvider
 from anet_switcher.double_vpn.routing import (
+    apply_host_on_wan_routing,
     apply_nat,
     apply_wg_endpoint_routing,
+    host_on_wan_status,
+    remove_host_on_wan_routing,
     remove_nat,
     remove_wg_endpoint_routing,
     resolve_anet_iface,
@@ -259,7 +262,10 @@ class WireGuardProvider(DoubleVpnProvider):
             "peers": peers,
             "wg": None,
             "server_public_key": store.get_meta(cfg, "server_public_key"),
+            "host_on_wan": bool(cfg.get("double_vpn_host_on_wan")),
+            "host_on_wan_status": host_on_wan_status(cfg),
         }
+        out["host_on_wan_ok"] = bool((out.get("host_on_wan_status") or {}).get("ok"))
         if not exists:
             return out
         code, stdout, err = _run(["wg", "show", iface])
@@ -335,12 +341,18 @@ class WireGuardProvider(DoubleVpnProvider):
         ep = apply_wg_endpoint_routing(cfg)
         steps.append({"step": "wg_endpoint_routing", "ok": ep.get("ok"), "detail": ep})
 
+        # Host → underlay; WG guests → ANet table (opt-in double_vpn_host_on_wan).
+        how = apply_host_on_wan_routing(cfg)
+        steps.append({"step": "host_on_wan", "ok": how.get("ok", True), "detail": how})
+
         ok = all(s.get("ok", True) for s in steps)
         return {"ok": ok, "iface": iface, "steps": steps, "status": self.status(cfg)}
 
     def stop(self, cfg: dict) -> dict[str, Any]:
         iface = _iface(cfg)
         steps: list[dict[str, Any]] = []
+        how = remove_host_on_wan_routing(cfg)
+        steps.append({"step": "host_on_wan_remove", "ok": True, "detail": how})
         ep = remove_wg_endpoint_routing(cfg)
         steps.append({"step": "wg_endpoint_routing_remove", "ok": True, "detail": ep})
         nat = remove_nat(cfg)

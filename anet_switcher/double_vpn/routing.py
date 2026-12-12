@@ -548,3 +548,190 @@ def remove_nat(cfg: dict) -> dict[str, Any]:
         "anet_iface": anet,
         "lan_iface": lan,
     }
+
+
+def _anet_table(cfg: dict) -> int:
+    try:
+        return int(cfg.get("double_vpn_anet_table") or 51821)
+    except (TypeError, ValueError):
+        return 51821
+
+
+def host_on_wan_enabled(cfg: dict) -> bool:
+    return bool(cfg.get("double_vpn_enabled")) and bool(cfg.get("double_vpn_host_on_wan"))
+
+
+def _wg_subnet(cfg: dict) -> str | None:
+    addr = (cfg.get("double_vpn_address") or "10.66.0.1/24").strip()
+    try:
+        return _subnet_cidr(addr)
+    except ValueError:
+        return None
+
+
+def _list_main_anet_fulltunnel(anet: str) -> list[str]:
+    """Префиксы full-tunnel ANet на main (обычно 0.0.0.0/1 и 128.0.0.0/1)."""
+    _c, out, _e = _run(["ip", "-4", "route", "show", "table", "main"])
+    found: list[str] = []
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if f"dev {anet}" not in line:
+            continue
+        dest = parts[0]
+        if dest in ("0.0.0.0/1", "128.0.0.0/1") or dest == "default":
+            found.append(dest)
+    return found
+
+
+def _rule_present(rules: str, needle: str) -> bool:
+    return needle in (rules or "")
+
+
+def host_on_wan_status(cfg: dict) -> dict[str, Any]:
+    """Диагностика: main underlay, anet-table, rules; needs_reapply если /1 снова на main."""
+    enabled = host_on_wan_enabled(cfg)
+    anet = resolve_anet_iface(cfg)
+    lan = resolve_lan_iface(cfg)
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    table = _anet_table(cfg)
+    subnet = _wg_subnet(cfg)
+    main_anet = _list_main_anet_fulltunnel(anet) if enabled else []
+    _c, table_out, _ = _run(["ip", "-4", "route", "show", "table", str(table)])
+    table_has = bool(table_out and anet in (table_out or ""))
+    _cr, rules, _ = _run(["ip", "rule", "show"])
+    rules_s = rules or ""
+    has_iif = _rule_present(rules_s, f"iif {wg}") and str(table) in rules_s
+    has_from = bool(subnet) and _rule_present(rules_s, f"from {subnet}") and str(table) in rules_s
+    _cd, def_out, _ = _run(["ip", "-4", "route", "show", "default", "table", "main"])
+    main_via_lan = lan in (def_out or "") and anet not in (def_out or "")
+    needs_reapply = enabled and (bool(main_anet) or not main_via_lan or not has_iif)
+    ok = (not enabled) or (not main_anet and main_via_lan and has_iif and (has_from or not subnet) and table_has)
+    return {
+        "enabled": enabled,
+        "ok": ok,
+        "needs_reapply": needs_reapply,
+        "anet_iface": anet,
+        "lan_iface": lan,
+        "wg_iface": wg,
+        "anet_table": table,
+        "wg_subnet": subnet,
+        "main_anet_routes": main_anet,
+        "main_default": (def_out or "").strip() or None,
+        "main_via_lan": main_via_lan,
+        "anet_table_routes": (table_out or "").strip() or None,
+        "rule_iif_wg": has_iif,
+        "rule_from_subnet": has_from,
+    }
+
+
+def apply_host_on_wan_routing(cfg: dict) -> dict[str, Any]:
+    """
+    Хост → underlay main; гости (iif wg0 / from WG subnet) → table ANet с full-tunnel.
+    Не трогает fwmark/LTE table.
+    """
+    if not host_on_wan_enabled(cfg):
+        return {"ok": True, "skipped": True, "reason": "double_vpn_host_on_wan=false"}
+    anet = resolve_anet_iface(cfg)
+    lan = resolve_lan_iface(cfg)
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    table = str(_anet_table(cfg))
+    subnet = _wg_subnet(cfg)
+    gw = resolve_lan_gateway(cfg)
+    steps: list[dict[str, Any]] = []
+
+    # 1) Перенести full-tunnel с main в anet table (или создать, если уже в table).
+    main_anet = _list_main_anet_fulltunnel(anet)
+    prefixes = main_anet or ["0.0.0.0/1", "128.0.0.0/1"]
+    for dest in prefixes:
+        if dest == "default":
+            # default via anet → два /1 эквивалента
+            for pfx in ("0.0.0.0/1", "128.0.0.0/1"):
+                c, o, e = _run(["ip", "route", "replace", pfx, "dev", anet, "table", table])
+                steps.append({"step": f"table {pfx}", "ok": c == 0, "stderr": e})
+            c2, _, e2 = _run(["ip", "route", "del", "default", "dev", anet, "table", "main"])
+            steps.append(
+                {
+                    "step": "del main default via anet",
+                    "ok": c2 == 0 or "No such" in (e2 or "") or "Cannot" in (e2 or ""),
+                    "stderr": e2,
+                }
+            )
+            continue
+        c, o, e = _run(["ip", "route", "replace", dest, "dev", anet, "table", table])
+        steps.append({"step": f"table {dest}", "ok": c == 0, "stderr": e})
+        c2, _, e2 = _run(["ip", "route", "del", dest, "dev", anet, "table", "main"])
+        steps.append(
+            {
+                "step": f"del main {dest}",
+                "ok": c2 == 0 or "No such" in (e2 or "") or "Cannot" in (e2 or ""),
+                "stderr": e2,
+            }
+        )
+
+    # 2) Underlay default на main
+    if gw:
+        c, o, e = _run(["ip", "route", "replace", "default", "via", gw, "dev", lan, "table", "main"])
+    else:
+        c, o, e = _run(["ip", "route", "replace", "default", "dev", lan, "table", "main"])
+    steps.append({"step": "main underlay default", "ok": c == 0, "stderr": e, "gateway": gw, "lan": lan})
+
+    # 3) Rules
+    _cr, rules, _ = _run(["ip", "rule", "show"])
+    rules_s = rules or ""
+    if not (_rule_present(rules_s, f"iif {wg}") and table in rules_s):
+        c, o, e = _run(["ip", "rule", "add", "iif", wg, "lookup", table, "priority", "150"])
+        steps.append({"step": "rule iif wg", "ok": c == 0 or "File exists" in (e or ""), "stderr": e})
+    else:
+        steps.append({"step": "rule iif wg", "ok": True, "skipped": True})
+    if subnet:
+        if not (_rule_present(rules_s, f"from {subnet}") and table in rules_s):
+            c, o, e = _run(["ip", "rule", "add", "from", subnet, "lookup", table, "priority", "151"])
+            steps.append({"step": "rule from subnet", "ok": c == 0 or "File exists" in (e or ""), "stderr": e})
+        else:
+            steps.append({"step": "rule from subnet", "ok": True, "skipped": True})
+
+    st = host_on_wan_status(cfg)
+    ok = all(s.get("ok", True) for s in steps) and not bool(st.get("main_anet_routes"))
+    return {
+        "ok": ok,
+        "anet_table": int(table),
+        "steps": steps,
+        "status": st,
+    }
+
+
+def remove_host_on_wan_routing(cfg: dict) -> dict[str, Any]:
+    """Снять rules и flush anet table (full-tunnel снова поставит anet-client)."""
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    table = str(_anet_table(cfg))
+    subnet = _wg_subnet(cfg)
+    steps: list[dict[str, Any]] = []
+    cmds: list[list[str]] = [
+        ["ip", "rule", "del", "iif", wg, "lookup", table],
+    ]
+    if subnet:
+        cmds.append(["ip", "rule", "del", "from", subnet, "lookup", table])
+    cmds.append(["ip", "route", "flush", "table", table])
+    for args in cmds:
+        c, o, e = _run(args)
+        steps.append(
+            {
+                "step": " ".join(args),
+                "ok": c == 0 or "No such" in (e or "") or "Cannot" in (e or ""),
+                "rc": c,
+                "stderr": e,
+            }
+        )
+    return {"ok": True, "steps": steps, "anet_table": int(table)}
+
+
+def maybe_reapply_host_on_wan(cfg: dict) -> dict[str, Any] | None:
+    """Если флаг включён и /1 снова на main — применить заново. Иначе None / status."""
+    if not host_on_wan_enabled(cfg):
+        return None
+    st = host_on_wan_status(cfg)
+    if st.get("needs_reapply"):
+        return apply_host_on_wan_routing(cfg)
+    return {"ok": True, "skipped": True, "status": st}

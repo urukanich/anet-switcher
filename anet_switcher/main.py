@@ -577,6 +577,16 @@ def _run_check_loop():
         egress_url = cfg["egress_check_url"]
         egress_timeout = cfg.get("egress_check_timeout_sec", 10)
         try:
+            # anet-client может снова положить /1 в main — вернуть host_on_wan.
+            try:
+                from anet_switcher.double_vpn.routing import maybe_reapply_host_on_wan
+
+                how = maybe_reapply_host_on_wan(cfg)
+                if how and how.get("ok") and not how.get("skipped"):
+                    log.info("host_on_wan: reapplied after anet full-tunnel on main")
+            except Exception as e:
+                log.debug("host_on_wan reapply: %s", e)
+
             current_address, keys = read_client_toml(client_toml)
             ens = ensure_client_toml_servers(
                 client_toml,

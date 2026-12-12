@@ -10,6 +10,7 @@ anyio==4.16.0
     # via
     #   fastapi
     #   httpx
+    #   httpx2
     #   starlette
     #   watchfiles
 ast-serialize==0.13.1
@@ -62,12 +63,23 @@ filelock==4.3.3 ; python_full_version >= '3.11'
 h11==0.16.0
     # via
     #   httpcore
+    #   httpcore2
     #   uvicorn
 httpcore==1.0.9
     # via httpx
+httpcore2==2.14.0 ; python_full_version < '3.11' and sys_platform != 'emscripten'
+    # via httpx2
+httpcore2==2.18.1 ; python_full_version >= '3.11' and sys_platform != 'emscripten'
+    # via httpx2
 httptools==0.9.0
     # via uvicorn
 httpx==0.29.0
+    # via anet-switcher
+httpx2==2.14.0 ; python_full_version < '3.11'
+httpx2==2.18.1 ; python_full_version >= '3.11'
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+    # via httpx2
+icmplib==3.0.4
     # via anet-switcher
 identify==2.6.20
     # via pre-commit
@@ -75,6 +87,7 @@ idna==3.21
     # via
     #   anyio
     #   httpx
+    #   httpx2
 iniconfig==2.3.1
     # via pytest
 invoke==3.0.3
@@ -153,6 +166,10 @@ tomli==2.5.0 ; python_full_version < '3.11'
     #   pytest
 tomli-w==1.2.0
     # via anet-switcher
+truststore==0.10.5 ; sys_platform != 'emscripten'
+    # via
+    #   httpcore2
+    #   httpx2
 types-paramiko==5.1.0.20261125
 typing-extensions==4.16.0
     # via
@@ -160,6 +177,7 @@ typing-extensions==4.16.0
     #   cryptography
     #   exceptiongroup
     #   fastapi
+    #   httpx2
     #   mypy
     #   opentelemetry-api
     #   pydantic

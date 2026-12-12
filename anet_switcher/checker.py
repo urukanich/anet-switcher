@@ -408,6 +408,74 @@ def _http_get_text(
         return (r.text or "").strip()
 
 
+def _parse_http_body(raw: bytes) -> str:
+    if b"\r\n\r\n" in raw:
+        head, body = raw.split(b"\r\n\r\n", 1)
+    elif b"\n\n" in raw:
+        head, body = raw.split(b"\n\n", 1)
+    else:
+        return raw.decode("utf-8", errors="replace").strip()
+    status = head.split(b"\n", 1)[0].decode("ascii", errors="replace")
+    parts = status.split()
+    if len(parts) < 2 or not parts[1].startswith("2"):
+        raise OSError(f"HTTP error: {status.strip()}")
+    return body.decode("utf-8", errors="replace").strip()
+
+
+def _http_get_text_via_iface(
+    url: str,
+    timeout_sec: float,
+    via_iface: str,
+    *,
+    connect_ip: str | None = None,
+    server_hostname: str | None = None,
+) -> str:
+    """GET с SO_BINDTODEVICE (трафик через TUN даже если main → underlay)."""
+    import ssl
+
+    p = urlparse(url)
+    hostname = (server_hostname or p.hostname or "").strip()
+    if not hostname:
+        raise ValueError("no hostname")
+    scheme = (p.scheme or "https").lower()
+    port = p.port or (443 if scheme == "https" else 80)
+    target = (connect_ip or hostname).strip()
+    if target.startswith("[") and target.endswith("]"):
+        target = target[1:-1]
+    path = p.path if p.path else "/"
+    if p.query:
+        path = f"{path}?{p.query}"
+    host_header = hostname
+    if p.port and not ((scheme == "https" and p.port == 443) or (scheme == "http" and p.port == 80)):
+        host_header = f"{hostname}:{int(p.port)}"
+
+    sock: socket.socket | ssl.SSLSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout_sec)
+        bind_socket_to_iface(sock, via_iface)
+        sock.connect((target, int(port)))
+        if scheme == "https":
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(sock, server_hostname=hostname)
+        req = f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: anet-switcher\r\nConnection: close\r\n\r\n"
+        sock.sendall(req.encode("ascii"))
+        chunks: list[bytes] = []
+        while True:
+            try:
+                chunk = sock.recv(65536)
+            except TimeoutError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return _parse_http_body(b"".join(chunks))
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def get_egress_ip(
     url: str,
     timeout_sec: float = 10.0,
@@ -417,47 +485,52 @@ def get_egress_ip(
     """
     Возвращает (успех, текущий внешний IP или сообщение об ошибке).
 
-    via_iface: если задан (обычно tun anet-client) — не считать успехом «голый» WAN:
-    пока маршрут не через этот iface, возвращаем ok=False (иначе failover видит
-    домашний IP и крутит серверы по кругу).
+    via_iface: если задан (обычно tun anet-client) — HTTP с bind к iface
+    (нужно при host_on_wan, когда main default → underlay). Иначе — обычный httpx.
 
     Hostname в URL резолвится отдельно; при DNS-блипе используется кэш IP
     (TTL EGRESS_DNS_CACHE_TTL_SEC) с Host/SNI на исходное имя.
     """
     iface = (via_iface or "").strip()
-    if iface and Path("/sys/class/net").is_dir():
-        if not Path(f"/sys/class/net/{iface}").exists():
-            return False, f"нет iface {iface}"
-        dev = route_output_dev("1.1.1.1")
-        if dev != iface:
-            return False, f"маршрут не через {iface} (dev={dev or '?'})"
+    if iface and Path("/sys/class/net").is_dir() and not Path(f"/sys/class/net/{iface}").exists():
+        return False, f"нет iface {iface}"
     try:
         p = urlparse((url or "").strip())
         hostname = p.hostname
         if not hostname:
             return False, "bad egress_check_url: no host"
 
-        if _is_ip_literal(hostname):
-            text = _http_get_text(url, timeout_sec)
-            return True, text
-
         connect_ip: str | None = None
-        try:
-            connect_ip = _resolve_hostname_prefer_ipv4(hostname)
-            _egress_dns_cache_set(hostname, connect_ip)
-        except OSError as e:
-            cached = _egress_dns_cache_get(hostname)
-            if cached:
-                connect_ip = cached
-            else:
-                return False, str(e)
+        if _is_ip_literal(hostname):
+            connect_ip = hostname.strip("[]")
+        else:
+            try:
+                connect_ip = _resolve_hostname_prefer_ipv4(hostname)
+                _egress_dns_cache_set(hostname, connect_ip)
+            except OSError as e:
+                cached = _egress_dns_cache_get(hostname)
+                if cached:
+                    connect_ip = cached
+                else:
+                    return False, str(e)
 
-        text = _http_get_text(
-            url,
-            timeout_sec,
-            connect_ip=connect_ip,
-            server_hostname=hostname,
-        )
+        if iface:
+            text = _http_get_text_via_iface(
+                url,
+                timeout_sec,
+                iface,
+                connect_ip=connect_ip,
+                server_hostname=None if _is_ip_literal(hostname) else hostname,
+            )
+        elif _is_ip_literal(hostname):
+            text = _http_get_text(url, timeout_sec)
+        else:
+            text = _http_get_text(
+                url,
+                timeout_sec,
+                connect_ip=connect_ip,
+                server_hostname=hostname,
+            )
         return True, text
     except Exception as e:
         return False, str(e)
@@ -1423,9 +1496,18 @@ def restart_anet_client(cfg_or_service: dict | str, service_name: str | None = N
     Перезапуск anet-client.
     Предпочтительно: restart_anet_client(cfg).
     Совместимость: restart_anet_client(\"anet-client\") → только systemd.
+    После успеха — reapply host_on_wan (anet снова кладёт /1 в main).
     """
     if isinstance(cfg_or_service, dict):
-        return client_service_action(cfg_or_service, "restart", timeout_sec=30.0)
+        ok, msg = client_service_action(cfg_or_service, "restart", timeout_sec=30.0)
+        if ok:
+            try:
+                from anet_switcher.double_vpn.routing import maybe_reapply_host_on_wan
+
+                maybe_reapply_host_on_wan(cfg_or_service)
+            except Exception:
+                pass
+        return ok, msg
     svc = service_name or str(cfg_or_service)
     return systemctl_action(svc, "restart", timeout_sec=30.0)
 

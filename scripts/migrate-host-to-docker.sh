@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Миграция локального anet-switcher + anet-client (systemd) → Docker fat-container.
-# Запускать на хосте свитчера от root. WireGuard / remote servers не трогает.
+# Миграция локального anet-switcher + anet-client (systemd) → Docker fat-container (bridge).
+# Запускать на хосте свитчера от root. Remote ANet-ноды не трогает.
+# Compose без network_mode: host — TUN/wg0 только в контейнере; порты publish.
 set -euo pipefail
 
 ROOT="${ANET_SWITCHER_ROOT:-/opt/anet-switcher}"
@@ -88,7 +89,12 @@ systemctl stop anet-client.service || true
 systemctl disable anet-switcher.service || true
 systemctl disable anet-client.service || true
 
-log "start container"
+if systemctl is-active --quiet wg-quick@wg0 2>/dev/null || ip -br link show wg0 >/dev/null 2>&1; then
+  log "WARN: на хосте есть wg0 / wg-quick@wg0 — для bridge Double VPN отключите host WG:"
+  log "  systemctl disable --now wg-quick@wg0   # иначе конфликт портов / путаница Endpoint"
+fi
+
+log "start container (bridge + published 8765 / WG UDP)"
 docker compose up -d
 
 sleep 3
@@ -97,7 +103,8 @@ docker compose ps
 curl -fsS http://127.0.0.1:8765/health || true
 echo
 curl -fsS http://127.0.0.1:8765/status | python3 -c 'import sys,json; d=json.load(sys.stdin); print({k:d.get(k) for k in ["current_server","anet_ok","egress_ok","egress_ip","client_runtime","double_vpn_enabled","last_error"]})' || true
-ip -br link show anet-client 2>/dev/null || ip -br link | grep -i anet || true
+docker exec anet-switcher ip -br link show anet-client 2>/dev/null || docker exec anet-switcher ip -br link | grep -i anet || true
 
 log "done. backup=$BK"
+log "Double VPN Endpoint в .conf = IP/DNS этого хоста + published UDP (см. docker-compose.yml)."
 log "rollback: docker compose down; systemctl enable --now anet-client anet-switcher"

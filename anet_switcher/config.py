@@ -144,6 +144,8 @@ def load_config() -> dict:
         "double_vpn_db": os.environ.get("ANET_DOUBLE_VPN_DB", "").strip(),
         "double_vpn_data_dir": os.environ.get("ANET_DOUBLE_VPN_DATA_DIR", "").strip(),
         "double_vpn_autostart": os.environ.get("ANET_DOUBLE_VPN_AUTOSTART", "").lower() in ("1", "true", "yes"),
+        "double_vpn_host_on_wan": os.environ.get("ANET_DOUBLE_VPN_HOST_ON_WAN", "").lower() in ("1", "true", "yes"),
+        "double_vpn_anet_table": int(os.environ.get("ANET_DOUBLE_VPN_ANET_TABLE", "51821")),
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
@@ -355,6 +357,10 @@ def load_config() -> dict:
         raw["double_vpn_lan_iface"] = str(data["double_vpn_lan_iface"]).strip()
     if "double_vpn_fwmark" in data:
         raw["double_vpn_fwmark"] = int(data["double_vpn_fwmark"])
+    if "double_vpn_host_on_wan" in data:
+        raw["double_vpn_host_on_wan"] = _as_bool(data["double_vpn_host_on_wan"])
+    if "double_vpn_anet_table" in data:
+        raw["double_vpn_anet_table"] = int(data["double_vpn_anet_table"])
     if "double_vpn_alt_ports" in data:
         if data["double_vpn_alt_ports"] is None:
             raw["double_vpn_alt_ports"] = ""

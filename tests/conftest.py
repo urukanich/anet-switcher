@@ -95,6 +95,11 @@ def base_cfg(tmp_path):
         "double_vpn_db": str(tmp_path / "double-vpn.sqlite"),
         "double_vpn_data_dir": str(tmp_path / "double-vpn"),
         "double_vpn_autostart": False,
+        "double_vpn_host_on_wan": False,
+        "double_vpn_anet_table": 51821,
+        "double_vpn_fwmark": 51820,
+        "double_vpn_alt_ports": "443",
+        "double_vpn_lan_iface": "eth0",
     }
 
 

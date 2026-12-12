@@ -11,11 +11,13 @@
 - ICMP в **`/servers/status`** / **`observability`**: **icmplib** вместо системного `ping` (нужен `CAP_NET_RAW`; без `iputils-ping` в образе)
 - Персист событий в SQLite (`event_persist_path` / `event_persist_max`); **GET /events** читает с диска (`persisted`, фильтр `kind`)
 - **GET /status**: `flap` / `flap_count` / `last_flap_at` (быстрый A→B→A в `switch_history`); UI dashboard показывает flap
+- Double VPN **`double_vpn_host_on_wan`**: хост → underlay, гости WG → ANet table; status `host_on_wan*`
 
 ### Changed
 
+- **Breaking (Docker):** fat-container на **bridge** без **`network_mode: host`**; publish TCP 8765 + WG UDP; TUN/wg0 только в контейнере (маршруты хоста не трогаем). Endpoint `.conf` = IP/DNS хоста + published port
 - Default **`state_switch_history_max` = 20** (было 0); `0` по-прежнему выключает history
-- Egress-check: кэш резолва hostname (~1 ч) + HTTP на IP с Host/SNI при DNS-блипе (меньше ложных `egress` fail)
+- Egress-check: кэш DNS (~1 ч) + HTTP на IP с Host/SNI; при `egress_via_iface` — bind к TUN (host_on_wan)
 - Failover: streak/grace и один retry egress перед switch при совместном fail handshake+egress (меньше ложных RR→`align_egress`); явный mismatch при живом туннеле без замедления сверх прежнего confirm
 
 ## [0.9.0] — 2026-12-05
