@@ -103,7 +103,7 @@ def load_config() -> dict:
         "api_host": os.environ.get("ANET_SWITCHER_API_HOST", "127.0.0.1"),
         "api_port": int(os.environ.get("ANET_SWITCHER_API_PORT", "8765")),
         "state_persistence_path": "",
-        "state_switch_history_max": 0,
+        "state_switch_history_max": int(os.environ.get("ANET_STATE_HISTORY_MAX", "20")),
         "client_stats_file": os.environ.get("ANET_CLIENT_STATS_FILE", "").strip(),
         "client_stats_network_iface": os.environ.get("ANET_CLIENT_STATS_IFACE", "").strip(),
         "client_stats_speed_min_interval_sec": int(os.environ.get("ANET_SPEED_MIN_INTERVAL", "8")),
@@ -147,8 +147,6 @@ def load_config() -> dict:
     }
     if "ANET_STATE_FILE" in os.environ:
         raw["state_persistence_path"] = os.environ["ANET_STATE_FILE"].strip()
-    if "ANET_STATE_HISTORY_MAX" in os.environ:
-        raw["state_switch_history_max"] = int(os.environ["ANET_STATE_HISTORY_MAX"])
     if "ANET_EVENT_PERSIST_PATH" in os.environ:
         raw["event_persist_path"] = os.environ["ANET_EVENT_PERSIST_PATH"].strip()
     if "ANET_SERVER_VERSION_FILE" in os.environ:

@@ -167,6 +167,14 @@ function Dashboard({ show }) {
           <h2>Переключения</h2>
           <div className="stat">{status?.switches_count ?? "—"}</div>
           <p className="muted">can_switch: {String(status?.can_switch)}</p>
+          {status?.flap ? (
+            <p className="muted" style={{ color: "var(--danger, #b33)" }}>
+              flap: {status.flap_count}
+              {status.last_flap_at
+                ? ` (last ${new Date(status.last_flap_at * 1000).toLocaleString()})`
+                : ""}
+            </p>
+          ) : null}
         </div>
       </div>
       <div className="row">

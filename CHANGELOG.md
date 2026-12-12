@@ -10,9 +10,11 @@
 - **`probe_via_iface`** / **`ANET_PROBE_VIA_IFACE`**: пробы пула с underlay **по умолчанию** (`double_vpn_lan_iface` / `eth0`; `off` — default route); egress-check по-прежнему через TUN (`egress_via_iface`)
 - ICMP в **`/servers/status`** / **`observability`**: **icmplib** вместо системного `ping` (нужен `CAP_NET_RAW`; без `iputils-ping` в образе)
 - Персист событий в SQLite (`event_persist_path` / `event_persist_max`); **GET /events** читает с диска (`persisted`, фильтр `kind`)
+- **GET /status**: `flap` / `flap_count` / `last_flap_at` (быстрый A→B→A в `switch_history`); UI dashboard показывает flap
 
 ### Changed
 
+- Default **`state_switch_history_max` = 20** (было 0); `0` по-прежнему выключает history
 - Egress-check: кэш резолва hostname (~1 ч) + HTTP на IP с Host/SNI при DNS-блипе (меньше ложных `egress` fail)
 - Failover: streak/grace и один retry egress перед switch при совместном fail handshake+egress (меньше ложных RR→`align_egress`); явный mismatch при живом туннеле без замедления сверх прежнего confirm
 

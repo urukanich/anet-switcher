@@ -24,6 +24,9 @@ def test_status_includes_failover_and_runtimes(client, base_cfg, monkeypatch):
     assert data["client_runtime"] == "process"
     assert data["server_runtime"] == "docker"
     assert data["can_switch"] is False  # servers=[]
+    assert data["flap"] is False
+    assert data["flap_count"] == 0
+    assert data["last_flap_at"] is None
 
 
 def test_events_endpoint(client, base_cfg, monkeypatch):

@@ -73,6 +73,7 @@ from anet_switcher.server_configure import apply_client_template, config_status,
 from anet_switcher.server_runtime import host_server_runtime, remote_server_action
 from anet_switcher.speed_metrics import build_speed_report, reset_speed_baseline
 from anet_switcher.state_persist import load_persistent_state, save_persistent_state
+from anet_switcher.switch_flap import compute_flap_report
 from anet_switcher.updates import build_updates_report
 from anet_switcher.updates_apply import (
     get_apply_status,
@@ -1928,6 +1929,10 @@ def status(
     s["server_runtime"] = cfg.get("server_runtime") or "systemd"
     s["double_vpn_enabled"] = bool(cfg.get("double_vpn_enabled"))
     s["local_anet_client"] = local_anet_client_install_report(cfg)
+    flap = compute_flap_report(s.get("switch_history"))
+    s["flap"] = flap["flap"]
+    s["flap_count"] = flap["flap_count"]
+    s["last_flap_at"] = flap["last_flap_at"]
     if include_speed:
         s["speed"] = build_speed_report(cfg)
     return JSONResponse(s)
