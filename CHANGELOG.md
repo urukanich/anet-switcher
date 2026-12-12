@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Docker bridge: LAN return-path (`docker_lan_routes`) — RFC1918 через underlay gateway, иначе после ANet `/1` ответы published API/UI уходят в TUN. Heal на старте, в check-loop и после restart anet-client. **GET /status** → `docker_lan_routing`
+- Compose publish WG: host и container port оба из `ANET_DOUBLE_VPN_PORT` (раньше container всегда 51820)
+
+### Added
+
+- **`scripts/update-docker-switcher.sh`**: checkout релизного тега, compose build/up, проверка localhost и LAN `/health`
+- Миграция Docker пишет `.env` + `ports: !override`, чтобы не склеивать лишний publish 51820
+
 ## [0.10.0] — 2026-12-12
 
 ### Added

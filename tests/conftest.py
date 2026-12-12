@@ -107,6 +107,8 @@ def base_cfg(tmp_path):
         "double_vpn_fwmark": 51820,
         "double_vpn_alt_ports": "443",
         "double_vpn_lan_iface": "eth0",
+        "docker_lan_routes": True,
+        "docker_lan_cidrs": "",
     }
 
 

@@ -1502,8 +1502,10 @@ def restart_anet_client(cfg_or_service: dict | str, service_name: str | None = N
         ok, msg = client_service_action(cfg_or_service, "restart", timeout_sec=30.0)
         if ok:
             try:
+                from anet_switcher.docker_lan import maybe_reapply_docker_lan_routes
                 from anet_switcher.double_vpn.routing import maybe_reapply_host_on_wan
 
+                maybe_reapply_docker_lan_routes(cfg_or_service)
                 maybe_reapply_host_on_wan(cfg_or_service)
             except Exception:
                 pass

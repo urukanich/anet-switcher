@@ -23,8 +23,10 @@ services:
       - /dev/net/tun:/dev/net/tun
     ports:
       - "${ANET_SWITCHER_API_PORT:-8765}:8765"
-      # Double VPN listen (ANET_DOUBLE_VPN_PORT / double_vpn_listen_port)
-      - "${ANET_DOUBLE_VPN_PORT:-51820}:51820/udp"
+      # Host и container port = listen WG. Задайте ANET_DOUBLE_VPN_PORT в .env рядом с compose
+      # (interpolation не читает service.environment). Нестандартный набор портов в override:
+      # ports: !override
+      - "${ANET_DOUBLE_VPN_PORT:-51820}:${ANET_DOUBLE_VPN_PORT:-51820}/udp"
       # Опц. alt UDP (double_vpn_alt_ports, часто 443) — раскомментируйте при необходимости:
       # - "443:443/udp"
     environment:

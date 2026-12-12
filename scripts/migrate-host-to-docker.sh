@@ -60,9 +60,61 @@ fi
 # контейнер по умолчанию читает /opt/anet-client/switcher.toml
 cp -a "$CFG" "$CLIENT_DIR/switcher.toml"
 
-log "write docker-compose.override.yml (host paths + ssh key)"
-cat > "$ROOT/docker-compose.override.yml" <<'YAML'
+LISTEN_PORT="$(python3 - "$CLIENT_DIR/switcher.toml" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+port = 51820
+if p.is_file():
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    try:
+        port = int(data.get("double_vpn_listen_port") or 51820)
+    except (TypeError, ValueError):
+        port = 51820
+print(port)
+PY
+)"
+ALT_PORTS="$(python3 - "$CLIENT_DIR/switcher.toml" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+raw = "443"
+if p.is_file():
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    if "double_vpn_alt_ports" in data and data.get("double_vpn_alt_ports") is not None:
+        val = data.get("double_vpn_alt_ports")
+        raw = ",".join(str(x) for x in val) if isinstance(val, list) else str(val)
+print(raw)
+PY
+)"
+
+log "write .env + docker-compose.override.yml (host paths, listen ${LISTEN_PORT})"
+{
+  echo "ANET_SWITCHER_API_PORT=8765"
+  echo "ANET_DOUBLE_VPN_PORT=${LISTEN_PORT}"
+} > "$ROOT/.env"
+
+PORT_LINES="      - \"8765:8765\"
+      - \"${LISTEN_PORT}:${LISTEN_PORT}/udp\""
+IFS=',' read -r -a ALT_ARR <<< "$ALT_PORTS"
+for alt in "${ALT_ARR[@]}"; do
+  alt="$(echo "$alt" | tr -d '[:space:]')"
+  [[ -z "$alt" || "$alt" == "$LISTEN_PORT" ]] && continue
+  PORT_LINES="${PORT_LINES}
+      - \"${alt}:${alt}/udp\""
+done
+
+cat > "$ROOT/docker-compose.override.yml" <<YAML
 # Host migration override: keep existing /opt/anet-client + state + SSH key.
+# ports: !override — не склеивать с базовым publish (иначе остаётся лишний 51820).
 services:
   anet-switcher:
     volumes:
@@ -70,6 +122,9 @@ services:
       - /var/lib/anet-switcher:/var/lib/anet-switcher
       - /root/.ssh:/root/.ssh:ro
       - /etc/anet-switcher:/etc/anet-switcher:ro
+      - /etc/wireguard:/etc/wireguard:ro
+    ports: !override
+${PORT_LINES}
     environment:
       ANET_CLIENT_RUNTIME: process
       ANET_SWITCHER_CONFIG: /opt/anet-client/switcher.toml
@@ -78,6 +133,9 @@ services:
       ANET_SWITCHER_API_PORT: "8765"
       ANET_STATE_FILE: /var/lib/anet-switcher/state.json
       ANET_SERVER_CONFIG_DB: /var/lib/anet-switcher/anet-server-config.sqlite
+      ANET_DOUBLE_VPN_PORT: "${LISTEN_PORT}"
+      ANET_PROBE_VIA_IFACE: "eth0"
+      ANET_DOUBLE_VPN_LAN_IFACE: "eth0"
 YAML
 
 log "build image (may take several minutes)"
@@ -102,7 +160,27 @@ log "status"
 docker compose ps
 curl -fsS http://127.0.0.1:8765/health || true
 echo
-curl -fsS http://127.0.0.1:8765/status | python3 -c 'import sys,json; d=json.load(sys.stdin); print({k:d.get(k) for k in ["current_server","anet_ok","egress_ok","egress_ip","client_runtime","double_vpn_enabled","last_error"]})' || true
+HOST_IP="$(python3 - "$CLIENT_DIR/switcher.toml" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+host = ""
+if p.is_file():
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+    ep = str(tomllib.loads(p.read_text(encoding="utf-8")).get("double_vpn_endpoint") or "")
+    host = ep.rsplit(":", 1)[0].strip()
+print(host)
+PY
+)"
+if [[ -n "$HOST_IP" ]]; then
+  log "LAN health http://${HOST_IP}:8765/health"
+  curl -fsS --connect-timeout 5 "http://${HOST_IP}:8765/health" || log "WARN: LAN API пока недоступен (проверьте docker_lan_routing после подъёма ANet)"
+  echo
+fi
+curl -fsS http://127.0.0.1:8765/status | python3 -c 'import sys,json; d=json.load(sys.stdin); print({k:d.get(k) for k in ["current_server","anet_ok","egress_ok","egress_ip","client_runtime","double_vpn_enabled","last_error"]}); print("docker_lan", d.get("docker_lan_routing"))' || true
 docker exec anet-switcher ip -br link show anet-client 2>/dev/null || docker exec anet-switcher ip -br link | grep -i anet || true
 
 log "done. backup=$BK"

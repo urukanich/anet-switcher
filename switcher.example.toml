@@ -197,6 +197,12 @@ state_switch_history_max = 20
 # client_runtime = "systemd"
 # anet_client_pid_file = "/var/run/anet-client.pid"
 
+# Docker bridge: после ANet /1 LAN не on-link — ответы API/UI иначе уходят в TUN.
+# По умолчанию в контейнере RFC1918 → underlay gateway (eth0). systemd на хосте не трогает.
+# Env: ANET_DOCKER_LAN_ROUTES, ANET_DOCKER_LAN_CIDRS
+# docker_lan_routes = true
+# docker_lan_cidrs = ""   # пусто = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+
 # --- Runtime удалённых anet-server ---
 # systemd (default) | docker — bootstrap/apply/restart и POST /servers/migrate-to-docker.
 # Per-host override в SQLite host_runtime. Env: ANET_SERVER_RUNTIME

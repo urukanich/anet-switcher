@@ -16,6 +16,7 @@ def test_docker_compose_uses_bridge_not_host_network():
     )
     assert "ports:" in text
     assert "8765" in text
-    assert "51820/udp" in text
+    assert "51820/udp" in text or "${ANET_DOUBLE_VPN_PORT:-51820}" in text
+    assert "${ANET_DOUBLE_VPN_PORT:-51820}:${ANET_DOUBLE_VPN_PORT:-51820}/udp" in text
     assert "NET_ADMIN" in text
     assert "/dev/net/tun" in text

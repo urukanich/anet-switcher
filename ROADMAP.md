@@ -9,7 +9,7 @@
 | **ANet ≥0.7** | Сделано: `[[servers]]`/`dsn`, frag-handshake, автодописывание блоков, API `host:port`. |
 | **События / failover** | Сделано: webhooks + **GET /events** (SQLite-персист + in-memory fallback); **`failover_policy`**; grace/streak (mismatch **и** joint ANet+egress fail) + retry egress перед RR; **align_egress**; **`switch_history`** (default 20) + **flap** в **GET /status**/UI. |
 | **Метрики / обогащение** | Сделано: **`GET /status`**, **`/servers/status`**, **`/client/stats`**, **`/metrics/speed`** — без Unix IPC клиента. Пробы пула с underlay **по умолчанию** (`probe_via_iface` / lan / `eth0`; `off` — default route); ICMP через **icmplib** (без бинаря `ping`, нужен `CAP_NET_RAW`); egress-check через TUN + кэш DNS hostname при блипах. |
-| **Docker / UI** | Сделано: fat-container на **bridge** (без host network; publish API/WG); remote **`server_runtime`** + migrate; **`scripts/migrate-host-to-docker.sh`**; кабинет **`/ui/`**. |
+| **Docker / UI** | Сделано: fat-container на **bridge** (без host network; publish API/WG); LAN return-path RFC1918 через underlay (`docker_lan_routes`, heal после ANet `/1`); update **`scripts/update-docker-switcher.sh`**; remote **`server_runtime`** + migrate; **`scripts/migrate-host-to-docker.sh`**; кабинет **`/ui/`**. |
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
@@ -28,7 +28,6 @@ Failover и обогащение API опираются на **egress IP**, **AN
 |---|------|--------|
 | D.1 | **Double VPN multi-iface** | Несколько WG-интерфейсов / профилей на одном хосте (сейчас один `wg0`-контур). |
 | D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
-| D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь на хосте (`docker compose build` из **релизного** дерева). Готовые образы в registry **не** публикуются — пользователь собирает сам. **`POST /updates/apply`** обновляет только ANet-бинарники, не образ свитчера. |
 | D.5 | **Split tunnel (оба слоя)** | Раздельная маршрутизация: часть префиксов (LAN, локальные/региональные сети, выбранные сервисы) — через underlay/WAN, остальной трафик — через double VPN. **Слой B** (bridge): профили/списки поверх уже существующего `exclude_route_for` + LAN MASQUERADE. **Слой A** (клиент): опциональный `AllowedIPs` в выдаваемых `.conf`/QR (глобально и per-peer). Согласовать DNS со схемой; UI-редактор списков — по желанию позже. |
 | Q.3 | **Coverage глубже** | Ещё mocked маршруты / check-loop в **`main`**; `run_bootstrap` e2e; **`ssh_password_auth`** / **`bandwidth_ssh`**; поднимать floor ступенями при стабильном запасе. |
 

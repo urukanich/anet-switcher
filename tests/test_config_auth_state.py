@@ -73,6 +73,8 @@ double_vpn_lan_iface = "eth0"
 double_vpn_fwmark = 51820
 double_vpn_alt_ports = "443,8443"
 probe_via_iface = "eth0"
+docker_lan_routes = true
+docker_lan_cidrs = ["192.168.0.0/16"]
 """,
         encoding="utf-8",
     )
@@ -96,6 +98,8 @@ probe_via_iface = "eth0"
     assert cfg["double_vpn_fwmark"] == 51820
     assert cfg["double_vpn_alt_ports"] == "443,8443"
     assert cfg["probe_via_iface"] == "eth0"
+    assert cfg["docker_lan_routes"] is True
+    assert cfg["docker_lan_cidrs"] == "192.168.0.0/16"
 
 
 def test_load_config_invalid_failover_falls_back(tmp_path, monkeypatch):

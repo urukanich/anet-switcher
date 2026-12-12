@@ -148,6 +148,16 @@ async def lifespan(app: FastAPI):
     else:
         log.info("Список серверов пуст — фоновые проверки не запущены")
     double_vpn_service.maybe_autostart(cfg)
+    try:
+        from anet_switcher.docker_lan import apply_docker_lan_routes
+
+        lan = apply_docker_lan_routes(cfg)
+        if lan.get("ok") and not lan.get("skipped"):
+            log.info("docker LAN return-path ready via %s", lan.get("gateway"))
+        elif not lan.get("ok"):
+            log.warning("docker LAN return-path: %s", lan.get("error") or lan)
+    except Exception as e:
+        log.debug("docker LAN return-path startup: %s", e)
     yield
     # shutdown: daemon-поток завершится с процессом
 
@@ -562,11 +572,19 @@ def _resolve_target_hosts(cfg: dict, requested: list[str] | None) -> tuple[list[
 def _heal_double_vpn_routing(cfg: dict, *, after: str = "check") -> None:
     """Перепроверить fwmark→LAN и host_on_wan (после аптайма / рестарта anet-client)."""
     try:
+        from anet_switcher.docker_lan import maybe_reapply_docker_lan_routes
         from anet_switcher.double_vpn.routing import (
             maybe_reapply_host_on_wan,
             maybe_reapply_wg_endpoint_routing,
         )
 
+        lan = maybe_reapply_docker_lan_routes(cfg)
+        if lan and lan.get("reapplied"):
+            log.warning(
+                "docker LAN return-path: repaired after %s (%s)",
+                after,
+                (lan.get("before") or {}).get("reason") or "broken",
+            )
         ep = maybe_reapply_wg_endpoint_routing(cfg)
         if ep and ep.get("reapplied"):
             log.warning(
@@ -1958,6 +1976,12 @@ def status(
     s["server_runtime"] = cfg.get("server_runtime") or "systemd"
     s["double_vpn_enabled"] = bool(cfg.get("double_vpn_enabled"))
     s["local_anet_client"] = local_anet_client_install_report(cfg)
+    try:
+        from anet_switcher.docker_lan import docker_lan_status
+
+        s["docker_lan_routing"] = docker_lan_status(cfg)
+    except Exception:
+        s["docker_lan_routing"] = {"ok": False, "error": "status_failed"}
     flap = compute_flap_report(s.get("switch_history"))
     s["flap"] = flap["flap"]
     s["flap_count"] = flap["flap_count"]

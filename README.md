@@ -62,7 +62,7 @@ sudo docker compose up -d --build
 
 Уже крутите свитчер на **systemd** и хотите уйти в контейнер: **`scripts/migrate-host-to-docker.sh`** (на хосте от root).
 
-Обновление: возьмите **новый релизный тег** (tarball или `git clone --branch <tag>`), замените дерево и снова **`docker compose up -d --build`**. Не опирайтесь на `git pull` с `master`.
+Обновление: **`sudo ./scripts/update-docker-switcher.sh vX.Y.Z`** (релизный тег, override/конфиги не затираются). Вручную: возьмите **новый релизный тег**, сохраните **`docker-compose.override.yml`**, снова **`docker compose up -d --build`**. Не опирайтесь на `git pull` с `master`. После подъёма ANet проверьте **`http://<LAN-IP>:8765/health`**, не только localhost.
 
 ### Вариант B: systemd (`install-ubuntu.sh`)
 
