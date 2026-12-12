@@ -20,6 +20,7 @@ from anet_switcher.double_vpn.routing import (
     remove_nat,
     remove_wg_endpoint_routing,
     resolve_anet_iface,
+    wg_endpoint_routing_status,
 )
 
 log = logging.getLogger("anet-switcher.double-vpn.wg")
@@ -264,8 +265,13 @@ class WireGuardProvider(DoubleVpnProvider):
             "server_public_key": store.get_meta(cfg, "server_public_key"),
             "host_on_wan": bool(cfg.get("double_vpn_host_on_wan")),
             "host_on_wan_status": host_on_wan_status(cfg),
+            "endpoint_routing_status": wg_endpoint_routing_status(cfg),
         }
         out["host_on_wan_ok"] = bool((out.get("host_on_wan_status") or {}).get("ok"))
+        ers = out.get("endpoint_routing_status") or {}
+        out["endpoint_routing_ok"] = bool(ers.get("ok"))
+        if ers.get("needs_reapply"):
+            out["endpoint_routing_alert"] = ers.get("reason") or "fwmark_rule_or_table_missing"
         if not exists:
             return out
         code, stdout, err = _run(["wg", "show", iface])

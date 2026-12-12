@@ -13,7 +13,7 @@
 | **Rate limit / confirm** | Сделано: лимит POST по IP и по токену; отдельный лимит на опасные пути; опциональный **`api_dangerous_post_confirm`**. |
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
-| **Double VPN** | Сделано (v1): WG в **container netns** → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint (= адрес хоста + publish); **`POST /double-vpn/import`**; API + UI. LTE: **fwmark** → eth0 контейнера; опц. **`double_vpn_alt_ports`**; opt-in **`double_vpn_host_on_wan`** (split внутри netns). |
+| **Double VPN** | Сделано (v1): WG в **container netns** → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint (= адрес хоста + publish); **`POST /double-vpn/import`**; API + UI. LTE: **fwmark** → eth0 контейнера + **heal** rule/table (D.12); опц. **`double_vpn_alt_ports`**; opt-in **`double_vpn_host_on_wan`** (split внутри netns). |
 
 Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
 
@@ -38,7 +38,6 @@ Failover и обогащение API опираются на **egress IP**, **AN
 | D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
 | D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь на хосте (`docker compose build` из **релизного** дерева). Готовые образы в registry **не** публикуются — пользователь собирает сам. **`POST /updates/apply`** обновляет только ANet-бинарники, не образ свитчера. |
 | D.5 | **Split tunnel (оба слоя)** | Раздельная маршрутизация: часть префиксов (LAN, локальные/региональные сети, выбранные сервисы) — через underlay/WAN, остальной трафик — через double VPN. **Слой B** (bridge): профили/списки поверх уже существующего `exclude_route_for` + LAN MASQUERADE. **Слой A** (клиент): опциональный `AllowedIPs` в выдаваемых `.conf`/QR (глобально и per-peer). Согласовать DNS со схемой; UI-редактор списков — по желанию позже. |
-| D.12 | **Устойчивый return-path WG (fwmark)** | У `wg0` mark может остаться, а **`ip rule` + table default via LAN** после аптайма/рестартов ANet пропасть: ответы пирам с публичных endpoint уходят в TUN вместо underlay → handshake с WAN/LTE не завершается (LAN-пиры при этом живы). Нужно: при start/autostart и периодически/после событий клиента **перепроверять и чинить** fwmark→LAN table; алерт в **GET /double-vpn/status**, если mark есть, а rule/table нет; в example/manual — `double_vpn_lan_iface` / fwmark. Дополняет host_on_wan. |
 
 ---
 

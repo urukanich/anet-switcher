@@ -55,6 +55,127 @@ def _fwmark(cfg: dict) -> int:
         return 51820
 
 
+def _fwmark_rule_present(rules: str, mark: int, table: str) -> bool:
+    """ip rule show содержит lookup нашей fwmark-table."""
+    s = rules or ""
+    needles = (
+        f"fwmark {hex(mark)}",
+        f"fwmark 0x{mark:x}",
+        f"fwmark {mark}",
+    )
+    low = s.lower()
+    for line in s.splitlines():
+        ll = line.lower()
+        has_mark = any(n.lower() in ll for n in needles) or f"0x{mark:x}" in ll
+        if not has_mark:
+            continue
+        if str(table) in line:
+            return True
+    has_mark = any(n.lower() in low for n in needles) or f"0x{mark:x}" in low
+    return has_mark and str(table) in s
+
+
+def _parse_wg_fwmark(raw: str) -> int | None:
+    """`wg show iface fwmark` → int; off/empty → None; '0' → 0."""
+    t = (raw or "").strip().lower()
+    if not t or t == "off":
+        return None
+    try:
+        if t.startswith("0x"):
+            return int(t, 16)
+        return int(t)
+    except ValueError:
+        return None
+
+
+def _iface_link_up(iface: str) -> bool:
+    _c, out, _ = _run(["ip", "-br", "link", "show", "dev", iface])
+    if _c != 0:
+        return False
+    u = (out or "").upper()
+    # WireGuard часто UNKNOWN при UP flags
+    return "UP" in u or "UNKNOWN" in u
+
+
+def wg_endpoint_routing_status(cfg: dict) -> dict[str, Any]:
+    """
+    Диагностика return-path WG→LAN (fwmark).
+
+    Типичный сбой (LTE/phone1 мёртв, LAN/phone2 жив): mark на wg0 есть, а ip rule / table
+    пропали — ответы на публичный endpoint уходят в ANet TUN.
+    """
+    enabled = bool(cfg.get("double_vpn_enabled"))
+    wg = (cfg.get("double_vpn_iface") or "wg0").strip()
+    lan = resolve_lan_iface(cfg)
+    anet = resolve_anet_iface(cfg)
+    mark = _fwmark(cfg)
+    table = str(mark)
+    _ce, _, _ = _run(["ip", "link", "show", "dev", wg])
+    exists = _ce == 0
+    up = exists and _iface_link_up(wg)
+
+    mark_live: int | None = None
+    if exists:
+        _cm, mo, _ = _run(["wg", "show", wg, "fwmark"])
+        mark_live = _parse_wg_fwmark(mo) if _cm == 0 else None
+    has_mark = mark_live == mark
+
+    _cr, rules, _ = _run(["ip", "rule", "show"])
+    has_rule = _fwmark_rule_present(rules or "", mark, table)
+
+    _ct, table_out, _ = _run(["ip", "-4", "route", "show", "table", table])
+    table_s = (table_out or "").strip()
+    table_has_default = False
+    for line in table_s.splitlines():
+        if not line.startswith("default"):
+            continue
+        if lan in line and anet not in line:
+            table_has_default = True
+            break
+
+    cv, ov, _ev = _run(["ip", "route", "get", "1.1.1.1", "mark", str(mark)])
+    route_get = (ov or "").strip()
+    via_lan = cv == 0 and lan in route_get and anet not in route_get
+
+    relevant = enabled and up
+    pieces_ok = has_mark and has_rule and table_has_default and via_lan
+    ok = (not relevant) or pieces_ok
+    needs_reapply = relevant and not pieces_ok
+
+    reason = None
+    if needs_reapply:
+        missing: list[str] = []
+        if not has_mark:
+            missing.append("fwmark")
+        if not has_rule:
+            missing.append("ip_rule")
+        if not table_has_default:
+            missing.append("table_default")
+        if not via_lan:
+            missing.append("verify_via_lan")
+        reason = "missing:" + ",".join(missing)
+
+    return {
+        "enabled": enabled,
+        "ok": ok,
+        "needs_reapply": needs_reapply,
+        "reason": reason,
+        "wg_iface": wg,
+        "lan_iface": lan,
+        "anet_iface": anet,
+        "fwmark": mark,
+        "fwmark_live": mark_live,
+        "has_fwmark": has_mark,
+        "has_rule": has_rule,
+        "table": table,
+        "table_has_default": table_has_default,
+        "table_routes": table_s or None,
+        "via_lan": via_lan,
+        "route_get": route_get or None,
+        "iface_up": up,
+    }
+
+
 def apply_wg_endpoint_routing(cfg: dict) -> dict[str, Any]:
     """
     Ответы WireGuard пирам (LTE и т.п.) не должны уходить в ANet TUN.
@@ -93,22 +214,21 @@ def apply_wg_endpoint_routing(cfg: dict) -> dict[str, Any]:
             steps.append({"step": f"route_link {dest}", "ok": c3 == 0, "stderr": e3})
 
     _cr, rules, _ = _run(["ip", "rule", "show"])
-    want = f"fwmark {hex(mark)}"
-    want2 = f"fwmark {mark}"
-    if want not in (rules or "") and want2 not in (rules or "") and f"0x{mark:x}" not in (rules or "").lower():
+    if not _fwmark_rule_present(rules or "", mark, table):
         c, o, e = _run(["ip", "rule", "add", "fwmark", str(mark), "lookup", table, "priority", "100"])
-        steps.append({"step": "ip_rule_fwmark", "ok": c == 0, "stderr": e})
+        steps.append({"step": "ip_rule_fwmark", "ok": c == 0 or "File exists" in (e or ""), "stderr": e})
     else:
         steps.append({"step": "ip_rule_fwmark", "ok": True, "skipped": True})
 
-    # Optional: WAN UDP alt port → WG listen (carriers often allow 443, block 64229).
+    # Optional: WAN UDP alt port → WG listen (carriers often allow 443, drop 64229).
     alt = apply_wg_alt_port_redirect(cfg)
     steps.append({"step": "alt_port_redirect", "ok": alt.get("ok", True), "detail": alt})
 
     # verify
     probe_ip = "1.1.1.1"
+    anet = resolve_anet_iface(cfg)
     cv, ov, ev = _run(["ip", "route", "get", probe_ip, "mark", str(mark)])
-    via_lan = lan in (ov or "") and "anet-client" not in (ov or "")
+    via_lan = lan in (ov or "") and anet not in (ov or "")
     steps.append({"step": "verify_mark_route", "ok": cv == 0 and via_lan, "stdout": ov, "stderr": ev})
 
     ok = all(s.get("ok", True) for s in steps)
@@ -119,7 +239,23 @@ def apply_wg_endpoint_routing(cfg: dict) -> dict[str, Any]:
         "lan_iface": lan,
         "gateway": gw,
         "steps": steps,
+        "status": wg_endpoint_routing_status(cfg),
     }
+
+
+def maybe_reapply_wg_endpoint_routing(cfg: dict) -> dict[str, Any] | None:
+    """Если Double VPN up и fwmark→LAN сломан — починить. Иначе None / skipped."""
+    if not cfg.get("double_vpn_enabled"):
+        return None
+    st = wg_endpoint_routing_status(cfg)
+    if not st.get("iface_up"):
+        return {"ok": True, "skipped": True, "reason": "iface_down", "status": st}
+    if st.get("needs_reapply"):
+        out = apply_wg_endpoint_routing(cfg)
+        out["reapplied"] = True
+        out["before"] = st
+        return out
+    return {"ok": True, "skipped": True, "status": st}
 
 
 def _listen_port(cfg: dict) -> int:

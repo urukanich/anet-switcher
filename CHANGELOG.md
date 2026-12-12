@@ -12,6 +12,7 @@
 - Персист событий в SQLite (`event_persist_path` / `event_persist_max`); **GET /events** читает с диска (`persisted`, фильтр `kind`)
 - **GET /status**: `flap` / `flap_count` / `last_flap_at` (быстрый A→B→A в `switch_history`); UI dashboard показывает flap
 - Double VPN **`double_vpn_host_on_wan`**: хост → underlay, гости WG → ANet table; status `host_on_wan*`
+- Double VPN **D.12**: устойчивый return-path fwmark→LAN — `wg_endpoint_routing_status` / heal в check-loop и после restart anet-client; **GET /double-vpn/status** → `endpoint_routing_ok` / `endpoint_routing_alert` (mark без rule/table)
 
 ### Changed
 

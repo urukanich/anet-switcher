@@ -11,8 +11,10 @@ from anet_switcher.double_vpn.providers import wireguard as wg
 from anet_switcher.double_vpn.routing import (
     _subnet_cidr,
     apply_wg_endpoint_routing,
+    maybe_reapply_wg_endpoint_routing,
     resolve_anet_iface,
     resolve_lan_iface,
+    wg_endpoint_routing_status,
 )
 
 
@@ -77,7 +79,7 @@ def test_apply_wg_endpoint_routing_sets_fwmark(dvpn_cfg):
     calls: list[list[str]] = []
 
     def fake_run(cmd, check=False):
-        calls.append(cmd)
+        calls.append(list(cmd))
         if cmd[:4] == ["ip", "-4", "route", "show"] and "dev" in cmd and "scope" not in cmd:
             return (
                 0,
@@ -90,6 +92,14 @@ def test_apply_wg_endpoint_routing_sets_fwmark(dvpn_cfg):
             return 0, "192.168.1.0/24 proto kernel scope link src 192.168.1.188\n", ""
         if "route" in cmd and "get" in cmd:
             return 0, "1.1.1.1 via 192.168.1.1 dev eth0 table 51820 mark 0xca6c\n", ""
+        if cmd[:3] == ["ip", "link", "show"]:
+            return 0, "", ""
+        if cmd[:3] == ["ip", "-br", "link"]:
+            return 0, "wg0              UNKNOWN        <POINTOPOINT,NOARP,UP,LOWER_UP>", ""
+        if cmd[:3] == ["wg", "show", "wg0"] and len(cmd) >= 4 and cmd[3] == "fwmark":
+            return 0, "0xca6c", ""
+        if cmd[:4] == ["ip", "-4", "route", "show"] and "table" in cmd:
+            return 0, "default via 192.168.1.1 dev eth0\n192.168.1.0/24 dev eth0 scope link\n", ""
         return 0, "", ""
 
     with patch.object(rt, "_run", side_effect=fake_run):
@@ -98,6 +108,64 @@ def test_apply_wg_endpoint_routing_sets_fwmark(dvpn_cfg):
     assert out["fwmark"] == 51820
     assert any(c[:3] == ["wg", "set", "wg0"] and "fwmark" in c for c in calls)
     assert any(c[:3] == ["ip", "rule", "add"] for c in calls)
+
+
+def test_wg_endpoint_routing_status_detects_mark_without_rule(dvpn_cfg):
+    """D.12: mark на wg0 есть, rule/table нет — LTE peer мёртв, LAN peer жив."""
+    from anet_switcher.double_vpn import routing as rt
+
+    def fake_run(cmd, check=False):
+        if cmd[:3] == ["ip", "link", "show"]:
+            return 0, "", ""
+        if cmd[:3] == ["ip", "-br", "link"]:
+            return 0, "wg0              UNKNOWN        <POINTOPOINT,NOARP,UP,LOWER_UP>", ""
+        if cmd[:3] == ["wg", "show", "wg0"] and len(cmd) >= 4 and cmd[3] == "fwmark":
+            return 0, "0xca6c", ""
+        if cmd[:3] == ["ip", "rule", "show"]:
+            return 0, "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n", ""
+        if cmd[:4] == ["ip", "-4", "route", "show"] and "table" in cmd:
+            return 0, "", ""
+        if "route" in cmd and "get" in cmd:
+            # без rule mark игнорируется → уходит в TUN
+            return 0, "1.1.1.1 via 10.0.0.1 dev anet-client src 10.0.0.3\n", ""
+        return 0, "", ""
+
+    with patch.object(rt, "_run", side_effect=fake_run):
+        st = wg_endpoint_routing_status(dvpn_cfg)
+    assert st["iface_up"] is True
+    assert st["has_fwmark"] is True
+    assert st["has_rule"] is False
+    assert st["needs_reapply"] is True
+    assert st["ok"] is False
+    assert "ip_rule" in (st.get("reason") or "")
+
+
+def test_maybe_reapply_wg_endpoint_routing_heals(dvpn_cfg):
+    from anet_switcher.double_vpn import routing as rt
+
+    apply_calls = {"n": 0}
+
+    def fake_status(cfg):
+        return {
+            "ok": False,
+            "needs_reapply": True,
+            "iface_up": True,
+            "reason": "missing:ip_rule,table_default",
+        }
+
+    def fake_apply(cfg):
+        apply_calls["n"] += 1
+        return {"ok": True, "fwmark": 51820, "steps": []}
+
+    with (
+        patch.object(rt, "wg_endpoint_routing_status", side_effect=fake_status),
+        patch.object(rt, "apply_wg_endpoint_routing", side_effect=fake_apply),
+    ):
+        out = maybe_reapply_wg_endpoint_routing(dvpn_cfg)
+    assert out is not None
+    assert out.get("reapplied") is True
+    assert apply_calls["n"] == 1
+    assert maybe_reapply_wg_endpoint_routing({**dvpn_cfg, "double_vpn_enabled": False}) is None
 
 
 def test_generate_keypair_fallback():

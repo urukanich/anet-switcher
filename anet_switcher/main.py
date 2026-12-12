@@ -559,6 +559,28 @@ def _resolve_target_hosts(cfg: dict, requested: list[str] | None) -> tuple[list[
     return req, None
 
 
+def _heal_double_vpn_routing(cfg: dict, *, after: str = "check") -> None:
+    """Перепроверить fwmark→LAN и host_on_wan (после аптайма / рестарта anet-client)."""
+    try:
+        from anet_switcher.double_vpn.routing import (
+            maybe_reapply_host_on_wan,
+            maybe_reapply_wg_endpoint_routing,
+        )
+
+        ep = maybe_reapply_wg_endpoint_routing(cfg)
+        if ep and ep.get("reapplied"):
+            log.warning(
+                "double_vpn endpoint_routing: repaired fwmark→LAN after %s (%s)",
+                after,
+                (ep.get("before") or {}).get("reason") or "broken",
+            )
+        how = maybe_reapply_host_on_wan(cfg)
+        if how and how.get("ok") and not how.get("skipped"):
+            log.info("host_on_wan: reapplied after %s", after)
+    except Exception as e:
+        log.debug("double_vpn routing reapply (%s): %s", after, e)
+
+
 def _run_check_loop():
     with _state_lock:
         if _state.get("monitor_started_at") is None:
@@ -577,15 +599,8 @@ def _run_check_loop():
         egress_url = cfg["egress_check_url"]
         egress_timeout = cfg.get("egress_check_timeout_sec", 10)
         try:
-            # anet-client может снова положить /1 в main — вернуть host_on_wan.
-            try:
-                from anet_switcher.double_vpn.routing import maybe_reapply_host_on_wan
-
-                how = maybe_reapply_host_on_wan(cfg)
-                if how and how.get("ok") and not how.get("skipped"):
-                    log.info("host_on_wan: reapplied after anet full-tunnel on main")
-            except Exception as e:
-                log.debug("host_on_wan reapply: %s", e)
+            # anet-client / аптайм могут снести policy routing — чиним return-path и host_on_wan.
+            _heal_double_vpn_routing(cfg, after="check")
 
             current_address, keys = read_client_toml(client_toml)
             ens = ensure_client_toml_servers(
@@ -605,6 +620,7 @@ def _run_check_loop():
                 if ok_r:
                     reset_speed_baseline()
                     log.info("anet-client перезапущен после автосоздания [[servers]]")
+                    _heal_double_vpn_routing(cfg, after="servers_bootstrap_restart")
                 else:
                     log.error("Перезапуск после [[servers]]: %s", msg_r)
                 current_address, keys = read_client_toml(client_toml)
@@ -762,6 +778,8 @@ def _run_check_loop():
                     why = "client_native" if not changes_client_endpoint(policy) else "один сервер"
                     log.warning("Перезапуск %s без смены endpoint (%s)", service_name, why)
                     ok, msg = restart_anet_client(cfg)
+                    if ok:
+                        _heal_double_vpn_routing(cfg, after="client_restart")
                     with _state_lock:
                         _state["last_single_server_restart_at"] = time.time()
                         _state["egress_mismatch_streak"] = 0
@@ -849,6 +867,7 @@ def _run_check_loop():
                     else:
                         ok, msg = restart_anet_client(cfg)
                         if ok:
+                            _heal_double_vpn_routing(cfg, after="failover_restart")
                             with _state_lock:
                                 _state["current_server"] = next_addr
                                 _state["last_error"] = None
@@ -2175,6 +2194,7 @@ def switch_next():
     ok, msg = restart_anet_client(cfg)
     if not ok:
         return JSONResponse({"ok": False, "error": f"restart: {msg}"}, status_code=500)
+    _heal_double_vpn_routing(cfg, after="post_switch")
 
     with _state_lock:
         _state["current_server"] = next_addr
