@@ -13,7 +13,8 @@
 - **GET /status**: `flap` / `flap_count` / `last_flap_at` (быстрый A→B→A в `switch_history`); UI dashboard показывает flap
 - Double VPN **`double_vpn_host_on_wan`**: хост → underlay, гости WG → ANet table; status `host_on_wan*`
 - Double VPN **D.12**: устойчивый return-path fwmark→LAN — `wg_endpoint_routing_status` / heal в check-loop и после restart anet-client; **GET /double-vpn/status** → `endpoint_routing_ok` / `endpoint_routing_alert` (mark без rule/table)
-- Тесты Q.1: mocked handshake/process/`systemctl` в **`checker`**; API-маршруты stats/backup/updates/switch/DVPN/config; CI **`--cov-fail-under=45`**
+- Тесты Q.1: mocked handshake/process/`systemctl` в **`checker`**; API-маршруты stats/backup/updates/switch/DVPN/config
+- Тесты Q.2: **`FakeRemote`** + SSH/SFTP mocks для **`remote_ssh`**, configure, bootstrap, updates_apply; CI **`--cov-fail-under=52`**
 
 ### Changed
 

@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import pytest
 from anet_switcher.events import configure_event_history
+from tests.ssh_fakes import FakeRemote
+
+
+@pytest.fixture
+def fake_ssh():
+    """Scripted SSH/SFTP; тесты сами вызывают fake.install(monkeypatch, …)."""
+    return FakeRemote()
 
 
 @pytest.fixture

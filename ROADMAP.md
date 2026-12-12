@@ -25,8 +25,8 @@ Failover и обогащение API опираются на **egress IP**, **AN
 
 | # | Тема | Кратко |
 |---|------|--------|
-| Q.1 | **Coverage** | Floor CI **45%** / факт **~50%**. Сделано: mocked API **`main`**, handshake/process в **`checker`**. Дальше: ещё маршруты / check-loop; Q.2 поднимет SSH-стек. |
-| Q.2 | **SSH-моки** | Фикстуры вместо живого Paramiko: **`remote_ssh`**, **`server_bootstrap`**, **`server_configure`**, **`updates_apply`**, migrate — стабильные unit/API-тесты без нод. |
+| Q.1 | **Coverage** | Floor CI **52%** / факт **~54%**. Mocked API **`main`**, handshake/process в **`checker`**. |
+| Q.2 | **SSH-моки** | Сделано: **`FakeRemote`** (`tests/ssh_fakes.py`) + unit **`remote_ssh`** / configure / bootstrap / updates_apply без нод. Дальше по желанию: `run_bootstrap` e2e, password auth, bandwidth_ssh. |
 
 ---
 
