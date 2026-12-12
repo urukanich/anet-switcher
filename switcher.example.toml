@@ -202,6 +202,8 @@ state_switch_history_max = 20
 # Env: ANET_DOCKER_LAN_ROUTES, ANET_DOCKER_LAN_CIDRS
 # docker_lan_routes = true
 # docker_lan_cidrs = ""   # пусто = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+# Образ без docker_lan_routes: в локальном client.toml добавьте LAN хоста в exclude_route_for,
+# например "192.168.1.0/24". apply-client из шаблона без этого префикса снимет обход.
 
 # --- Runtime удалённых anet-server ---
 # systemd (default) | docker — bootstrap/apply/restart и POST /servers/migrate-to-docker.

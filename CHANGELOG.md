@@ -14,6 +14,7 @@
 
 - **`scripts/update-docker-switcher.sh`**: checkout релизного тега, compose build/up, проверка localhost и LAN `/health`
 - Миграция Docker пишет `.env` + `ports: !override`, чтобы не склеивать лишний publish 51820
+- Документация: Docker bridge и **`client.toml`** — LAN в **`exclude_route_for`** как обход до **`docker_lan_routes`**; **apply-client** может снять этот префикс
 
 ## [0.10.0] — 2026-12-12
 

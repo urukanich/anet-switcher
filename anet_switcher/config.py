@@ -146,8 +146,7 @@ def load_config() -> dict:
         "double_vpn_autostart": os.environ.get("ANET_DOUBLE_VPN_AUTOSTART", "").lower() in ("1", "true", "yes"),
         "double_vpn_host_on_wan": os.environ.get("ANET_DOUBLE_VPN_HOST_ON_WAN", "").lower() in ("1", "true", "yes"),
         "double_vpn_anet_table": int(os.environ.get("ANET_DOUBLE_VPN_ANET_TABLE", "51821")),
-        "docker_lan_routes": os.environ.get("ANET_DOCKER_LAN_ROUTES", "1").lower()
-        not in ("0", "false", "no", "off"),
+        "docker_lan_routes": os.environ.get("ANET_DOCKER_LAN_ROUTES", "1").lower() not in ("0", "false", "no", "off"),
         "docker_lan_cidrs": os.environ.get("ANET_DOCKER_LAN_CIDRS", "").strip(),
     }
     if "ANET_STATE_FILE" in os.environ:
@@ -385,9 +384,7 @@ def load_config() -> dict:
         if data["docker_lan_cidrs"] is None:
             raw["docker_lan_cidrs"] = ""
         elif isinstance(data["docker_lan_cidrs"], (list, tuple)):
-            raw["docker_lan_cidrs"] = ",".join(
-                str(p).strip() for p in data["docker_lan_cidrs"] if str(p).strip()
-            )
+            raw["docker_lan_cidrs"] = ",".join(str(p).strip() for p in data["docker_lan_cidrs"] if str(p).strip())
         else:
             raw["docker_lan_cidrs"] = str(data["docker_lan_cidrs"]).strip()
 
