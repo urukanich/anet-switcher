@@ -14,19 +14,11 @@
 | **Бэкап** | Сделано: **`GET /backup`**, **`GET /backup/manifest`**, **`scripts/backup-switcher.sh`**. |
 | **Аудит / configure** | Сделано: поле **actor** в audit; семантическая проверка server.toml; **`POST /servers/configure/rollback`**. |
 | **Double VPN** | Сделано (v1): WG в **container netns** → NAT на ANet; peers / PSK / `.conf`+QR; LAN+public Endpoint (= адрес хоста + publish); **`POST /double-vpn/import`**; API + UI. LTE: **fwmark** → eth0 контейнера + **heal** rule/table (D.12); опц. **`double_vpn_alt_ports`**; opt-in **`double_vpn_host_on_wan`** (split внутри netns). |
+| **Тесты / качество** | Сделано: pytest + ruff/mypy в CI; floor **`--cov-fail-under=52`** (~54%); mocked **`main`**/`checker`; **`FakeRemote`** (`tests/ssh_fakes.py`) для remote_ssh / configure / bootstrap / updates_apply / migrate. |
 
 Failover и обогащение API опираются на **egress IP**, **ANet handshake**, **`/proc/net/dev`** / опциональный JSON (**`client_stats_*`**). Unix-socket IPC **anet-client** в план не входит: у upstream нет стабильного контракта, а текущий контур закрывает сценарии. Имеет смысл снова смотреть только если у ANet появится документированный IPC **и** обнаружится реальный gap.
 
 **`api_auth`** — не пункт roadmap: достаточно включить в конфиге / env при выходе API за доверенный LAN (см. **SECURITY.md**).
-
----
-
-## Качество (в работе)
-
-| # | Тема | Кратко |
-|---|------|--------|
-| Q.1 | **Coverage** | Floor CI **52%** / факт **~54%**. Mocked API **`main`**, handshake/process в **`checker`**. |
-| Q.2 | **SSH-моки** | Сделано: **`FakeRemote`** (`tests/ssh_fakes.py`) + unit **`remote_ssh`** / configure / bootstrap / updates_apply без нод. Дальше по желанию: `run_bootstrap` e2e, password auth, bandwidth_ssh. |
 
 ---
 
@@ -38,6 +30,7 @@ Failover и обогащение API опираются на **egress IP**, **AN
 | D.2 | **Double VPN провайдеры** | Абстракция провайдера за пределами WireGuard (другой outer tunnel), без ломки текущего API peers/`.conf`. |
 | D.3 | **Обновление образа свитчера** | Выкат кода/образа fat-container через управляемый путь на хосте (`docker compose build` из **релизного** дерева). Готовые образы в registry **не** публикуются — пользователь собирает сам. **`POST /updates/apply`** обновляет только ANet-бинарники, не образ свитчера. |
 | D.5 | **Split tunnel (оба слоя)** | Раздельная маршрутизация: часть префиксов (LAN, локальные/региональные сети, выбранные сервисы) — через underlay/WAN, остальной трафик — через double VPN. **Слой B** (bridge): профили/списки поверх уже существующего `exclude_route_for` + LAN MASQUERADE. **Слой A** (клиент): опциональный `AllowedIPs` в выдаваемых `.conf`/QR (глобально и per-peer). Согласовать DNS со схемой; UI-редактор списков — по желанию позже. |
+| Q.3 | **Coverage глубже** | Ещё mocked маршруты / check-loop в **`main`**; `run_bootstrap` e2e; **`ssh_password_auth`** / **`bandwidth_ssh`**; поднимать floor ступенями при стабильном запасе. |
 
 ---
 
